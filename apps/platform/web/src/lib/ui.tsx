@@ -310,6 +310,23 @@ export function Table({
   );
 }
 
+/** Pulsing placeholder bar - size it with Tailwind width/height classes. */
+export function Skeleton({
+  className = '',
+  style,
+}: {
+  className?: string;
+  style?: CSSProperties;
+}): ReactElement {
+  return (
+    <span
+      aria-hidden
+      style={style}
+      className={`block animate-pulse rounded-md bg-ink/8 motion-reduce:animate-none ${className}`}
+    />
+  );
+}
+
 export function Empty({ children }: { children: ReactNode }): ReactElement {
   return (
     <div className="rounded-2xl border border-dashed border-line bg-card/50 py-14 text-center text-sm text-ink-soft">

@@ -18,6 +18,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { Skeleton } from '@/lib/ui';
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -294,6 +295,13 @@ function RootLayout(): ReactElement {
                   )}
                 </Link>
               </div>
+              {addresses.isLoading && (
+                <div aria-busy className="space-y-2 px-2.5 pt-5">
+                  <Skeleton className="h-2.5 w-20" />
+                  <Skeleton className="h-3 w-28" />
+                  <Skeleton className="h-3 w-24" />
+                </div>
+              )}
               {[...byDomain.entries()].map(([domainName, rows]) => (
                 <div key={domainName}>
                   <div className="truncate px-2.5 pb-1.5 pt-4 font-mono text-[10px] font-semibold tracking-tight text-ink-soft/70">

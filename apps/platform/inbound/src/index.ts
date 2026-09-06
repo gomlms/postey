@@ -147,8 +147,9 @@ async function storeInbound(
 
   await env.DB.prepare(
     `INSERT INTO inbox_messages (id, address_id, domain_id, from_email, from_name, to_email,
-       subject, snippet, body_r2_key, message_id_header, reply_to_message_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       subject, snippet, body_r2_key, message_id_header, references_header,
+       reply_to_message_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
@@ -161,6 +162,7 @@ async function storeInbound(
       snippet || null,
       bodyKey,
       parsed.messageId ?? null,
+      parsed.references?.trim().slice(0, 4000) || null,
       parentId,
       now
     )

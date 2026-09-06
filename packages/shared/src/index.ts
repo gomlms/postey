@@ -177,6 +177,34 @@ export interface WebhookEvent {
   };
 }
 
+/** Threading headers for a reply to inbound mail. References carries the
+ *  whole ancestry (the inbound's own References, else the send it answered,
+ *  then the inbound Message-ID). Gmail threads on In-Reply-To alone; Outlook
+ *  wants the full chain or it files the reply as a new conversation. */
+export function replyThreadHeaders(inbound: {
+  message_id_header: string | null;
+  references_header?: string | null;
+  parent_provider_message_id?: string | null;
+}): Record<string, string> | undefined {
+  const angle = (id: string): string => (id.startsWith('<') ? id : `<${id}>`);
+  const chain: string[] = [];
+  const push = (id: string | null | undefined): void => {
+    if (!id) return;
+    const v = angle(id.trim());
+    if (v.length > 2 && !chain.includes(v)) chain.push(v);
+  };
+  if (inbound.references_header) inbound.references_header.split(/\s+/).forEach(push);
+  else push(inbound.parent_provider_message_id);
+  push(inbound.message_id_header);
+  if (chain.length === 0) return undefined;
+  // Keep the root and the most recent links if a thread runs absurdly long.
+  const refs = chain.length > 30 ? [chain[0], ...chain.slice(-29)] : chain;
+  return {
+    ...(inbound.message_id_header ? { 'In-Reply-To': angle(inbound.message_id_header.trim()) } : {}),
+    References: refs.join(' '),
+  };
+}
+
 /** Structural type for the Email Service send_email binding - kept minimal so
  *  release bundles do not depend on generated worker-configuration types.
  *  Attached to the send worker (delivery) and the api worker (test sends). */

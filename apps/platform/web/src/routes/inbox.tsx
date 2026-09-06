@@ -5,7 +5,7 @@ import { MailOpen, Paperclip, SquarePen, Trash2, X } from 'lucide-react';
 import { api, fmtTime } from '@/lib/api';
 import { EmailBody } from '@/lib/email-view';
 import { ReceivingChecks } from '@/lib/receiving';
-import { Button, ConfirmDialog, Dropdown, ErrorNote, Field, Input, Modal } from '@/lib/ui';
+import { Button, ConfirmDialog, Dropdown, ErrorNote, Field, Input, Modal, Skeleton } from '@/lib/ui';
 import type { InboxAddressRow } from './__root';
 
 interface InboxSearch {
@@ -36,6 +36,10 @@ interface MessageRow {
   created_at: number;
   status: string | null;
   direction: 'inbound' | 'outbound';
+  /** Messages in the conversation this row stands for (both directions). */
+  thread_count: number;
+  /** Who spoke last - 'outbound' means the ball is in their court. */
+  last_kind: 'inbound' | 'outbound';
 }
 
 interface InboxAttachment {
@@ -101,6 +105,15 @@ function InboxPage(): ReactElement {
     }
   }, [detail.data, qc]);
 
+  // Landing on a view with nothing open reads its newest message - no
+  // empty right pane to click past. `replace` keeps Back on the previous view.
+  useEffect(() => {
+    const first = messages.data?.[0];
+    if (!msg && first) {
+      void navigate({ search: prev => ({ ...prev, msg: first.id }), replace: true });
+    }
+  }, [msg, messages.data, navigate]);
+
   const selectedAddress = addresses.data?.find(a => a.id === addr);
   const title = selectedAddress
     ? `${selectedAddress.local_part}@${selectedAddress.domain_name}`
@@ -125,11 +138,13 @@ function InboxPage(): ReactElement {
         <div className="flex items-start justify-between gap-2 border-b border-line-soft px-4 py-3">
           <div className="min-w-0">
             <h1 className="truncate font-mono text-[13.5px] font-semibold text-ink">{title}</h1>
-            <p className="mt-0.5 text-[11px] text-ink-soft">
-              {messages.data
-                ? `${messages.data.length} message${messages.data.length === 1 ? '' : 's'}`
-                : 'Loading…'}
-            </p>
+            {messages.data ? (
+              <p className="mt-0.5 text-[11px] text-ink-soft">
+                {messages.data.length} message{messages.data.length === 1 ? '' : 's'}
+              </p>
+            ) : (
+              <Skeleton className="mt-1.5 h-2.5 w-16" />
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {(addresses.data?.length ?? 0) > 0 && (
@@ -190,6 +205,11 @@ function InboxPage(): ReactElement {
                       ) : (
                         <span className="min-w-0 truncate">{m.from_name || m.from_email}</span>
                       )}
+                      {m.thread_count > 1 && (
+                        <span className="shrink-0 font-mono text-[10.5px] font-medium text-ink-soft tabular-nums">
+                          {m.thread_count}
+                        </span>
+                      )}
                     </p>
                     <span className="shrink-0 text-[10.5px] text-ink-soft">
                       {fmtTime(m.created_at)}
@@ -202,19 +222,24 @@ function InboxPage(): ReactElement {
                   >
                     {m.subject}
                   </p>
-                  {m.snippet && (
-                    <p className="mt-0.5 truncate text-[11.5px] text-ink-soft">{m.snippet}</p>
+                  {(m.snippet || (m.last_kind === 'outbound' && !sent)) && (
+                    <p className="mt-0.5 truncate text-[11.5px] text-ink-soft">
+                      {m.last_kind === 'outbound' && !sent && (
+                        <span className="font-medium text-ink-soft/80">You replied · </span>
+                      )}
+                      {m.snippet}
+                    </p>
                   )}
                 </Link>
               );
             })
+          ) : messages.isLoading ? (
+            <ListSkeleton />
           ) : (
             <div className="px-4 py-8 text-center text-xs leading-relaxed text-ink-soft">
-              {messages.isLoading
-                ? 'Loading…'
-                : addresses.data?.length
-                  ? 'No mail yet. Replies to your sends land here once Email Routing points at the inbound worker.'
-                  : 'Create an address to start receiving.'}
+              {addresses.data?.length
+                ? 'No mail yet. Replies to your sends land here once Email Routing points at the inbound worker.'
+                : 'Create an address to start receiving.'}
             </div>
           )}
         </div>
@@ -224,7 +249,16 @@ function InboxPage(): ReactElement {
       <div className="min-w-0 flex-1 overflow-y-auto bg-card px-8 py-6">
         {msg && detail.data ? (
           <ConversationView key={msg} d={detail.data} />
-        ) : addresses.data && addresses.data.length === 0 && !addresses.isLoading ? (
+        ) : msg && detail.isError ? (
+          <div className="flex h-full items-center justify-center">
+            <div className="max-w-sm text-center">
+              <p className="text-sm font-semibold text-ink">Couldn't open this thread.</p>
+              <ErrorNote error={detail.error} />
+            </div>
+          </div>
+        ) : msg || messages.isLoading || addresses.isLoading ? (
+          <ThreadSkeleton />
+        ) : addresses.data?.length === 0 ? (
           <SetupCard />
         ) : (
           <div className="flex h-full items-center justify-center">
@@ -264,6 +298,54 @@ function InboxPage(): ReactElement {
           <ErrorNote error={removeAddress.error} />
         </ConfirmDialog>
       )}
+    </div>
+  );
+}
+
+/* ── loading states ──────────────────────────────────────────────
+ * Same silhouette as the real rows / thread so nothing jumps on arrival. */
+
+function ListSkeleton(): ReactElement {
+  return (
+    <div aria-busy aria-label="Loading messages">
+      {[88, 64, 76, 58, 82, 70].map((w, i) => (
+        <div key={i} className="border-b border-[#efe9df] px-4 py-3">
+          <div className="flex items-baseline justify-between gap-2">
+            <Skeleton className="h-3 w-28" />
+            <Skeleton className="h-2.5 w-10" />
+          </div>
+          <Skeleton className="mt-2 h-3" style={{ width: `${w}%` }} />
+          <Skeleton className="mt-2 h-2.5 w-[92%]" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ThreadSkeleton(): ReactElement {
+  return (
+    <div aria-busy aria-label="Loading thread" className="mx-auto max-w-3xl">
+      <Skeleton className="h-5 w-2/3" />
+      <div className="mt-2 flex items-center gap-2">
+        <Skeleton className="h-2.5 w-24" />
+        <Skeleton className="h-2.5 w-14" />
+      </div>
+      <div className="mt-6 space-y-3">
+        {[0, 1].map(i => (
+          <div key={i} className="rounded-[14px] border border-line-soft bg-white px-4.5 py-4">
+            <div className="flex items-baseline justify-between gap-3">
+              <Skeleton className="h-3.5 w-40" />
+              <Skeleton className="h-2.5 w-16" />
+            </div>
+            <Skeleton className="mt-2 h-2.5 w-32" />
+            <div className="mt-4 space-y-2">
+              <Skeleton className="h-3 w-full" />
+              <Skeleton className="h-3 w-[94%]" />
+              <Skeleton className="h-3 w-[72%]" />
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

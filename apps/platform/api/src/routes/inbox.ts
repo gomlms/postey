@@ -4,7 +4,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { zValidator } from '@hono/zod-validator';
-import { newId, randomHex } from '@postey/shared';
+import { newId, randomHex, replyThreadHeaders } from '@postey/shared';
 import { routingDnsChecks } from '../lib/dns';
 import type { Bindings, Variables } from '../types';
 
@@ -212,6 +212,7 @@ app.post('/inbox/receiving/:domainId/probe', async c => {
 
 interface InboundListRow {
   id: string;
+  root_id: string;
   address_id: string;
   from_email: string;
   from_name: string | null;
@@ -223,28 +224,127 @@ interface InboundListRow {
   created_at: number;
 }
 
+/* One row per CONVERSATION, Gmail-style. Every inbound mail is walked up its
+ * chain (reply_to_message_id -> in_reply_to_inbox_id -> ...) to the thread
+ * root in a single recursive query; rows sharing a root collapse into one
+ * entry whose id IS the root, so the URL for a thread never changes as it
+ * grows. Newest 300 inbound mails per view are considered - plenty for a
+ * dashboard list that shows 50. */
+const THREAD_SCAN = 300;
+const THREAD_WALK_SQL = `
+  WITH RECURSIVE
+    recent AS (
+      SELECT id FROM inbox_messages WHERE (?1 IS NULL OR address_id = ?1)
+      ORDER BY created_at DESC LIMIT ?2
+    ),
+    walk(start_id, node_id, kind, depth) AS (
+      SELECT id, id, 'inb', 0 FROM recent
+      UNION ALL
+      SELECT w.start_id, im.reply_to_message_id, 'msg', w.depth + 1
+        FROM walk w JOIN inbox_messages im ON im.id = w.node_id
+        WHERE w.kind = 'inb' AND im.reply_to_message_id IS NOT NULL AND w.depth < 60
+      UNION ALL
+      SELECT w.start_id, m.in_reply_to_inbox_id, 'inb', w.depth + 1
+        FROM walk w JOIN messages m ON m.id = w.node_id
+        WHERE w.kind = 'msg' AND m.in_reply_to_inbox_id IS NOT NULL AND w.depth < 60
+    ),
+    roots AS (
+      SELECT start_id, node_id AS root_id FROM walk w
+      WHERE depth = (SELECT MAX(depth) FROM walk w2 WHERE w2.start_id = w.start_id)
+    )
+  SELECT m.id, r.root_id, m.address_id, m.from_email, m.from_name, m.to_email, m.subject,
+         m.snippet, m.reply_to_message_id, m.read_at, m.created_at
+  FROM roots r JOIN inbox_messages m ON m.id = r.start_id
+  ORDER BY m.created_at DESC`;
+
+const stripReply = (subject: string): string => subject.replace(/^\s*((re|fwd?|fw)\s*:\s*)+/i, '');
+
 app.get('/inbox/messages', async c => {
-  const addressId = c.req.query('address_id');
+  const addressId = c.req.query('address_id') || null;
   const limit = Math.min(Number(c.req.query('limit') ?? 50), 100);
-  const inboundRows = addressId
-    ? await c.env.DB.prepare(
-        `SELECT m.id, m.address_id, m.from_email, m.from_name, m.to_email, m.subject, m.snippet,
-                m.reply_to_message_id, m.read_at, m.created_at
-         FROM inbox_messages m WHERE m.address_id = ? ORDER BY m.created_at DESC LIMIT ?`
-      )
-        .bind(addressId, limit)
-        .all<InboundListRow>()
-    : await c.env.DB.prepare(
-        `SELECT m.id, m.address_id, m.from_email, m.from_name, m.to_email, m.subject, m.snippet,
-                m.reply_to_message_id, m.read_at, m.created_at
-         FROM inbox_messages m ORDER BY m.created_at DESC LIMIT ?`
-      )
-        .bind(limit)
-        .all<InboundListRow>();
+  const inbound = await c.env.DB.prepare(THREAD_WALK_SQL)
+    .bind(addressId, THREAD_SCAN)
+    .all<InboundListRow>();
+
+  /* Our replies inside these threads: they move a thread's "last activity"
+   * and tell the list whether the ball is in our court or theirs. */
+  const inboundIds = inbound.results.map(r => r.id);
+  const ourReplies = new Map<string, { created_at: number; status: string }>();
+  for (let i = 0; i < inboundIds.length; i += 50) {
+    const slice = inboundIds.slice(i, i + 50);
+    const rs = await c.env.DB.prepare(
+      `SELECT in_reply_to_inbox_id AS inb, created_at, status FROM messages
+       WHERE in_reply_to_inbox_id IN (${slice.map(() => '?').join(', ')})`
+    )
+      .bind(...slice)
+      .all<{ inb: string; created_at: number; status: string }>();
+    for (const r of rs.results) {
+      const prev = ourReplies.get(r.inb);
+      if (!prev || Number(r.created_at) > prev.created_at) {
+        ourReplies.set(r.inb, { created_at: Number(r.created_at), status: r.status });
+      }
+    }
+  }
+
+  interface ThreadRow {
+    id: string;
+    address_id: string;
+    from_email: string;
+    from_name: string | null;
+    to_email: string;
+    subject: string;
+    snippet: string | null;
+    reply_to_message_id: string | null;
+    read_at: number | null;
+    created_at: number;
+    status: string | null;
+    direction: 'inbound' | 'outbound';
+    thread_count: number;
+    last_kind: 'inbound' | 'outbound';
+  }
+  const threads = new Map<string, ThreadRow & { oldest_subject: string; oldest_at: number }>();
+  for (const r of inbound.results) {
+    // Rows arrive newest-first, so the first one seen per root is the latest inbound.
+    const at = Number(r.created_at);
+    const reply = ourReplies.get(r.id);
+    const existing = threads.get(r.root_id);
+    if (!existing) {
+      threads.set(r.root_id, {
+        id: r.root_id,
+        address_id: r.address_id,
+        from_email: r.from_email,
+        from_name: r.from_name,
+        to_email: r.to_email,
+        subject: r.subject,
+        snippet: r.snippet,
+        reply_to_message_id: r.reply_to_message_id,
+        read_at: r.read_at,
+        created_at: reply && reply.created_at > at ? reply.created_at : at,
+        status: null,
+        direction: 'inbound',
+        thread_count: 1 + (reply ? 1 : 0),
+        last_kind: reply && reply.created_at > at ? 'outbound' : 'inbound',
+        oldest_subject: r.subject,
+        oldest_at: at,
+      });
+      continue;
+    }
+    existing.thread_count += 1 + (reply ? 1 : 0);
+    if (r.read_at === null) existing.read_at = null;
+    if (at < existing.oldest_at) {
+      existing.oldest_at = at;
+      existing.oldest_subject = r.subject;
+    }
+  }
+  const threadRows: ThreadRow[] = [...threads.values()].map(({ oldest_subject, oldest_at: _o, ...t }) => ({
+    ...t,
+    // A thread we started shows the original subject, not "Re: Re: ..."
+    subject: t.id.startsWith('msg') || t.thread_count > 1 ? stripReply(oldest_subject) || oldest_subject : oldest_subject,
+  }));
 
   /* Threads STARTED from the Inbox (dashboard-composed: api_key_id NULL, not
    * a reply) show as sent rows until the first answer arrives - after that
-   * the inbound row represents the conversation. */
+   * the thread row (rooted at this same id) represents the conversation. */
   const sentFilter = addressId ? 'AND a.id = ?' : '';
   const sentRows = await c.env.DB.prepare(
     `SELECT m.id, a.id AS address_id, m.from_email, m.to_json, m.subject, m.status, m.created_at
@@ -258,22 +358,26 @@ app.get('/inbox/messages', async c => {
     .bind(...(addressId ? [addressId, limit] : [limit]))
     .all<{ id: string; address_id: string; from_email: string; to_json: string; subject: string; status: string; created_at: number }>();
 
-  const rows = [
-    ...inboundRows.results.map(r => ({ ...r, status: null as string | null, direction: 'inbound' as const })),
-    ...sentRows.results.map(r => ({
-      id: r.id,
-      address_id: r.address_id,
-      from_email: r.from_email,
-      from_name: null,
-      to_email: (JSON.parse(r.to_json || '[]') as string[])[0] ?? '',
-      subject: r.subject,
-      snippet: null,
-      reply_to_message_id: null,
-      read_at: r.created_at, // sent rows are never "unread"
-      created_at: r.created_at,
-      status: r.status,
-      direction: 'outbound' as const,
-    })),
+  const rows: ThreadRow[] = [
+    ...threadRows,
+    ...sentRows.results
+      .filter(r => !threads.has(r.id))
+      .map(r => ({
+        id: r.id,
+        address_id: r.address_id,
+        from_email: r.from_email,
+        from_name: null,
+        to_email: (JSON.parse(r.to_json || '[]') as string[])[0] ?? '',
+        subject: r.subject,
+        snippet: null,
+        reply_to_message_id: null,
+        read_at: r.created_at, // sent rows are never "unread"
+        created_at: r.created_at,
+        status: r.status,
+        direction: 'outbound' as const,
+        thread_count: 1,
+        last_kind: 'outbound' as const,
+      })),
   ]
     .sort((a, b) => Number(b.created_at) - Number(a.created_at))
     .slice(0, limit);
@@ -743,11 +847,13 @@ app.post(
     if (!input.html && !input.text) return c.json({ error: 'A reply body is required' }, 422);
 
     const inbound = await c.env.DB.prepare(
-      `SELECT m.id, m.from_email, m.subject, m.message_id_header, a.local_part,
+      `SELECT m.id, m.from_email, m.subject, m.message_id_header, m.references_header,
+              p.provider_message_id AS parent_provider_message_id, a.local_part,
               d.id AS d_id, d.name AS domain_name, d.status AS domain_status
        FROM inbox_messages m
        JOIN inbox_addresses a ON a.id = m.address_id
        JOIN domains d ON d.id = a.domain_id
+       LEFT JOIN messages p ON p.id = m.reply_to_message_id
        WHERE m.id = ?`
     )
       .bind(c.req.param('id'))
@@ -756,6 +862,8 @@ app.post(
         from_email: string;
         subject: string;
         message_id_header: string | null;
+        references_header: string | null;
+        parent_provider_message_id: string | null;
         local_part: string;
         d_id: string;
         domain_name: string;
@@ -777,6 +885,7 @@ app.post(
 
     const fromEmail = `${inbound.local_part}@${inbound.domain_name}`;
     const subject = /^re:/i.test(inbound.subject) ? inbound.subject : `Re: ${inbound.subject}`;
+    const threadHeaders = replyThreadHeaders(inbound);
     const id = newId('msg');
     const now = Date.now();
     const bodyKey = `bodies/${id}.json`;
@@ -832,14 +941,7 @@ app.post(
         ...(html ? { html } : {}),
         ...(input.text ? { text: input.text } : {}),
         ...emailAttachments(files),
-        ...(inbound.message_id_header
-          ? {
-              headers: {
-                'In-Reply-To': inbound.message_id_header,
-                References: inbound.message_id_header,
-              },
-            }
-          : {}),
+        ...(threadHeaders ? { headers: threadHeaders } : {}),
       });
       const done = Date.now();
       await c.env.DB.batch([

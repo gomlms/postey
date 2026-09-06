@@ -15,6 +15,7 @@ import {
   newId,
   parseAddress,
   renderTemplate,
+  replyThreadHeaders,
   sendEmailSchema,
   sha256Hex,
   toList,
@@ -713,11 +714,13 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
   if (text.length > 500_000) return c.json({ error: 'Reply too large' }, 422);
 
   const inbound = await c.env.DB.prepare(
-    `SELECT m.id, m.domain_id, m.from_email, m.subject, m.message_id_header,
+    `SELECT m.id, m.domain_id, m.from_email, m.subject, m.message_id_header, m.references_header,
+            p.provider_message_id AS parent_provider_message_id,
             a.local_part, d.name AS domain_name, d.status AS domain_status
      FROM inbox_messages m
      JOIN inbox_addresses a ON a.id = m.address_id
      JOIN domains d ON d.id = a.domain_id
+     LEFT JOIN messages p ON p.id = m.reply_to_message_id
      WHERE m.id = ?`
   )
     .bind(c.req.param('id'))
@@ -727,6 +730,8 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
       from_email: string;
       subject: string;
       message_id_header: string | null;
+      references_header: string | null;
+      parent_provider_message_id: string | null;
       local_part: string;
       domain_name: string;
       domain_status: string;
@@ -747,6 +752,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
 
   const fromEmail = `${inbound.local_part}@${inbound.domain_name}`;
   const subject = /^re:/i.test(inbound.subject) ? inbound.subject : `Re: ${inbound.subject}`;
+  const threadHeaders = replyThreadHeaders(inbound);
   const id = newId('msg');
   const now = Date.now();
   const escapeHtml = (s: string): string =>
@@ -787,14 +793,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
       subject,
       html,
       text,
-      ...(inbound.message_id_header
-        ? {
-            headers: {
-              'In-Reply-To': inbound.message_id_header,
-              References: inbound.message_id_header,
-            },
-          }
-        : {}),
+      ...(threadHeaders ? { headers: threadHeaders } : {}),
     });
     const done = Date.now();
     await c.env.DB.batch([
