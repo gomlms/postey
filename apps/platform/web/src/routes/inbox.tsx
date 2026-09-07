@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MailOpen, Paperclip, SquarePen, Trash2, X } from 'lucide-react';
-import { api, fmtTime } from '@/lib/api';
-import { EmailBody } from '@/lib/email-view';
+import { MailOpen, MoreHorizontal, Paperclip, SquarePen, Trash2, X } from 'lucide-react';
+import { api, fmtTime, fmtWhen } from '@/lib/api';
+import { cleanSnippet, EmailBody } from '@/lib/email-view';
 import { ReceivingChecks } from '@/lib/receiving';
 import { Button, ConfirmDialog, Dropdown, ErrorNote, Field, Input, Modal, Skeleton } from '@/lib/ui';
 import type { InboxAddressRow } from './__root';
@@ -131,6 +131,9 @@ function InboxPage(): ReactElement {
     },
   });
 
+  const unreadCount =
+    messages.data?.filter(m => m.direction === 'inbound' && !m.read_at).length ?? 0;
+
   return (
     <div className="flex h-[calc(100vh-72px)] gap-0 overflow-hidden rounded-2xl border border-line-soft bg-card shadow-[0_1px_2px_rgba(30,25,18,0.04)]">
       {/* message list */}
@@ -140,7 +143,13 @@ function InboxPage(): ReactElement {
             <h1 className="truncate font-mono text-[13.5px] font-semibold text-ink">{title}</h1>
             {messages.data ? (
               <p className="mt-0.5 text-[11px] text-ink-soft">
-                {messages.data.length} message{messages.data.length === 1 ? '' : 's'}
+                {messages.data.length} conversation{messages.data.length === 1 ? '' : 's'}
+                {unreadCount > 0 && (
+                  <>
+                    {' · '}
+                    <span className="font-semibold text-ink">{unreadCount} unread</span>
+                  </>
+                )}
               </p>
             ) : (
               <Skeleton className="mt-1.5 h-2.5 w-16" />
@@ -194,9 +203,9 @@ function InboxPage(): ReactElement {
                       )}
                       {sent ? (
                         <>
-                          <span className="min-w-0 truncate">
+                          <span className="min-w-0 truncate" title={m.to_email}>
                             <span className="text-ink-soft">→ </span>
-                            {m.to_email}
+                            {m.to_email.split('@')[0]}
                           </span>
                           <span className="shrink-0 rounded-full bg-ok-soft px-1.5 py-px font-mono text-[9.5px] font-bold text-ok">
                             sent
@@ -211,8 +220,11 @@ function InboxPage(): ReactElement {
                         </span>
                       )}
                     </p>
-                    <span className="shrink-0 text-[10.5px] text-ink-soft">
-                      {fmtTime(m.created_at)}
+                    <span
+                      className="shrink-0 text-[10.5px] text-ink-soft tabular-nums"
+                      title={fmtTime(m.created_at)}
+                    >
+                      {fmtWhen(m.created_at)}
                     </span>
                   </div>
                   <p
@@ -227,7 +239,7 @@ function InboxPage(): ReactElement {
                       {m.last_kind === 'outbound' && !sent && (
                         <span className="font-medium text-ink-soft/80">You replied · </span>
                       )}
-                      {m.snippet}
+                      {cleanSnippet(m.snippet)}
                     </p>
                   )}
                 </Link>
@@ -611,8 +623,11 @@ function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactEle
           </p>
           <p className="truncate text-[11.5px] leading-4 text-ink-soft">to {m.to.join(', ')}</p>
         </div>
-        <span className="shrink-0 font-mono text-[10.5px] leading-5 text-ink-soft">
-          {fmtTime(m.created_at)}
+        <span
+          className="shrink-0 font-mono text-[10.5px] leading-5 text-ink-soft"
+          title={fmtTime(m.created_at)}
+        >
+          {fmtWhen(m.created_at)}
         </span>
       </div>
 
@@ -729,9 +744,64 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
       void qc.invalidateQueries({ queryKey: ['inbox-messages'] });
     },
   });
+  /* Suppressing a sender lives behind a menu and a confirm, with a short
+   * undo window after - it silently blocks a real person's address. */
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent): void => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+  const [confirmSuppress, setConfirmSuppress] = useState(false);
+  const [undo, setUndo] = useState<{ id: string | null; address: string } | null>(null);
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+  }, []);
   const suppress = useMutation({
-    mutationFn: () => api.post('/api/suppressions', { address: d.counterpart, reason: 'manual' }),
+    mutationFn: () =>
+      api.post<{ ok: boolean; id: string | null }>('/api/suppressions', {
+        address: d.counterpart,
+        reason: 'manual',
+      }),
+    onSuccess: res => {
+      setConfirmSuppress(false);
+      void qc.invalidateQueries({ queryKey: ['suppressions'] });
+      void qc.invalidateQueries({ queryKey: ['suppression-counts'] });
+      if (undoTimer.current) clearTimeout(undoTimer.current);
+      setUndo({ id: res.id, address: d.counterpart ?? '' });
+      undoTimer.current = setTimeout(() => setUndo(null), 8000);
+    },
   });
+  const unsuppress = useMutation({
+    mutationFn: (id: string) => api.delete(`/api/suppressions/${id}`),
+    onSuccess: () => {
+      setUndo(null);
+      void qc.invalidateQueries({ queryKey: ['suppressions'] });
+      void qc.invalidateQueries({ queryKey: ['suppression-counts'] });
+    },
+  });
+
+  /* Long threads: keep the opener and the newest three open, fold the middle
+   * into one row until asked. */
+  const LONG_THREAD = 8;
+  const [showAll, setShowAll] = useState(false);
+  const folded = d.messages.length > LONG_THREAD && !showAll;
+  const hiddenCount = folded ? d.messages.length - 4 : 0;
+  const visible = folded
+    ? [d.messages[0], ...d.messages.slice(-3)].filter((m): m is ConvMessage => Boolean(m))
+    : d.messages;
 
   const canReply = Boolean(latestInbound || (d.address_id && d.counterpart));
 
@@ -743,16 +813,41 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
           message{d.messages.length === 1 ? '' : 's'}
         </p>
         {latestInbound && d.counterpart && (
-          <Button
-            variant="ghost"
-            onClick={() => suppress.mutate()}
-            disabled={suppress.isPending || suppress.isSuccess}
-          >
-            {suppress.isSuccess ? 'Suppressed ✓' : 'Suppress sender'}
-          </Button>
+          <div ref={menuRef} className="relative shrink-0">
+            <button
+              type="button"
+              aria-label="Thread actions"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen(o => !o)}
+              className={`rounded-lg p-1.5 text-ink-soft transition hover:bg-paper-deep hover:text-ink ${
+                menuOpen ? 'bg-paper-deep text-ink' : ''
+              }`}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+            {menuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-20 mt-1 min-w-48 overflow-hidden rounded-[12px] border border-line-soft bg-card py-1 shadow-[0_12px_32px_-12px_rgba(30,25,18,0.35)]"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    suppress.reset();
+                    setConfirmSuppress(true);
+                  }}
+                  className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[13px] text-ink transition hover:bg-paper"
+                >
+                  Suppress sender…
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </div>
-      <ErrorNote error={suppress.error} />
 
       <h1 className="mt-2 text-[21px] font-semibold leading-snug text-ink">{d.subject}</h1>
 
@@ -778,10 +873,63 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
       )}
 
       <div className="mt-4 space-y-2.5">
-        {d.messages.map(m => (
-          <Message key={m.id} m={m} ourSide={m.kind === 'outbound'} />
+        {visible.map((m, i) => (
+          <div key={m.id} className="space-y-2.5">
+            {folded && i === 1 && (
+              <button
+                type="button"
+                onClick={() => setShowAll(true)}
+                className="flex w-full items-center gap-3 rounded-[14px] border border-dashed border-line px-4 py-2.5 text-left text-[12.5px] font-medium text-ink-soft transition hover:border-accent/40 hover:text-ink"
+              >
+                <span className="font-mono text-[10.5px] tabular-nums">{hiddenCount}</span>
+                older message{hiddenCount === 1 ? '' : 's'} · show all
+              </button>
+            )}
+            <Message m={m} ourSide={m.kind === 'outbound'} />
+          </div>
         ))}
       </div>
+
+      {confirmSuppress && d.counterpart && (
+        <ConfirmDialog
+          title={`Suppress ${themName ?? d.counterpart}?`}
+          sub="Every send to this address is rejected from now on."
+          confirmLabel="Suppress sender"
+          busy={suppress.isPending}
+          onConfirm={() => suppress.mutate()}
+          onCancel={() => setConfirmSuppress(false)}
+        >
+          <p className="rounded-[10px] border border-line-soft bg-paper px-3.5 py-2.5 font-mono text-[11.5px] break-all">
+            {d.counterpart}
+          </p>
+          <p className="mt-3 text-[12.5px] leading-relaxed text-ink-soft">
+            Their mail still arrives here; you just can't reply until the address is removed
+            from Suppressions.
+          </p>
+          <ErrorNote error={suppress.error} />
+        </ConfirmDialog>
+      )}
+
+      {undo && (
+        <div
+          role="status"
+          className="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-full bg-ink-deep py-2 pl-4 pr-2 text-[12.5px] text-cream shadow-[0_12px_32px_-8px_rgba(30,25,18,0.5)]"
+        >
+          <span>
+            Suppressed <b className="font-mono text-[11.5px]">{undo.address}</b>
+          </span>
+          {undo.id && (
+            <button
+              type="button"
+              onClick={() => unsuppress.mutate(undo.id as string)}
+              disabled={unsuppress.isPending}
+              className="rounded-full bg-cream/12 px-3 py-1 font-semibold text-cream transition hover:bg-cream/20 disabled:opacity-50"
+            >
+              {unsuppress.isPending ? 'Undoing…' : 'Undo'}
+            </button>
+          )}
+        </div>
+      )}
 
       {canReply && (
         <div className="mt-5 rounded-2xl border border-line bg-paper/60 px-4 py-3">

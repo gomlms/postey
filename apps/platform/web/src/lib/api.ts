@@ -29,6 +29,23 @@ export const api = {
 export const fmtTime = (ms: number | null | undefined): string =>
   ms ? new Date(ms).toLocaleString() : '-';
 
+/** Compact, glanceable time for lists and threads: "09:54" today, "Wed"
+ *  within the week, "2 Sep" this year, "2 Sep 2025" before that. Pair it
+ *  with fmtTime in a title attribute so the exact moment is a hover away. */
+export const fmtWhen = (ms: number | null | undefined): string => {
+  if (!ms) return '-';
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const days = (now.getTime() - d.getTime()) / 86_400_000;
+  if (days > 0 && days < 6) return d.toLocaleDateString(undefined, { weekday: 'short' });
+  if (d.getFullYear() === now.getFullYear()) {
+    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  }
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+};
+
 export const STATUS_COLORS: Record<string, string> = {
   active: 'bg-ok-soft text-ok',
   pending: 'bg-warn-soft text-warn',

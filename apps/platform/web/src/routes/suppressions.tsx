@@ -14,6 +14,7 @@ import {
   Input,
   Modal,
   PageHeader,
+  Skeleton,
   Table,
 } from '@/lib/ui';
 
@@ -111,11 +112,16 @@ function SuppressionsPage(): ReactElement {
     },
   });
   const remove = useMutation({
-    mutationFn: (id: string) => api.delete(`/api/suppressions/${id}`),
-    onSuccess: () => {
-      setRemoving(null);
-      refresh();
+    // Stay "pending" until the list has refetched, so the row keeps its
+    // busy state right up to the moment it disappears.
+    mutationFn: async (id: string) => {
+      await api.delete(`/api/suppressions/${id}`);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['suppressions'] }),
+        qc.invalidateQueries({ queryKey: ['suppression-counts'] }),
+      ]);
     },
+    onSuccess: () => setRemoving(null),
   });
 
   const onRemove = (s: SuppressionRow): void => {
@@ -175,10 +181,39 @@ function SuppressionsPage(): ReactElement {
         </div>
       </div>
 
-      {rows.data?.length ? (
+      {rows.isLoading ? (
+        <Table head={['Address', 'Reason', 'Scope', 'Source', 'Added', '']}>
+          {[0, 1, 2, 3].map(i => (
+            <tr key={i} aria-hidden>
+              <td className="px-4 py-3.5">
+                <Skeleton className="h-3 w-44" />
+              </td>
+              <td className="px-4 py-3.5">
+                <Skeleton className="h-4 w-20 rounded-full" />
+              </td>
+              <td className="px-4 py-3.5">
+                <Skeleton className="h-2.5 w-24" />
+              </td>
+              <td className="px-4 py-3.5">
+                <Skeleton className="h-2.5 w-14" />
+              </td>
+              <td className="px-4 py-3.5">
+                <Skeleton className="h-2.5 w-28" />
+              </td>
+              <td className="px-4 py-3.5 text-right">
+                <Skeleton className="ml-auto h-7 w-20 rounded-[10px]" />
+              </td>
+            </tr>
+          ))}
+        </Table>
+      ) : rows.data?.length ? (
         <Table head={['Address', 'Reason', 'Scope', 'Source', 'Added', '']}>
           {rows.data.map(s => (
-            <tr key={s.id}>
+            <tr
+              key={s.id}
+              aria-busy={remove.isPending && remove.variables === s.id}
+              className={`transition ${remove.isPending && remove.variables === s.id ? 'opacity-45' : ''}`}
+            >
               <td className="px-4 py-3 font-medium">{s.address}</td>
               <td className="px-4 py-3">
                 <ReasonBadge reason={s.reason} />
@@ -199,8 +234,12 @@ function SuppressionsPage(): ReactElement {
               </td>
               <td className="px-4 py-3 text-xs text-ink-soft">{fmtTime(s.created_at)}</td>
               <td className="px-4 py-3 text-right">
-                <Button variant="danger" onClick={() => onRemove(s)}>
-                  Remove
+                <Button
+                  variant="danger"
+                  onClick={() => onRemove(s)}
+                  disabled={remove.isPending && remove.variables === s.id}
+                >
+                  {remove.isPending && remove.variables === s.id ? 'Removing…' : 'Remove'}
                 </Button>
               </td>
             </tr>
@@ -208,11 +247,7 @@ function SuppressionsPage(): ReactElement {
         </Table>
       ) : (
         <Empty>
-          {rows.isLoading
-            ? 'Loading…'
-            : q || reason
-              ? 'No suppressions match these filters.'
-              : 'No suppressed addresses.'}
+          {q || reason ? 'No suppressions match these filters.' : 'No suppressed addresses.'}
         </Empty>
       )}
 

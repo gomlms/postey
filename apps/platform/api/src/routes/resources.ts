@@ -297,12 +297,19 @@ app.post(
   ),
   async c => {
     const s = c.req.valid('json');
+    const address = s.address.toLowerCase();
     await c.env.DB.prepare(
       'INSERT INTO suppressions (id, domain_id, address, reason, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING'
     )
-      .bind(newId('sup'), s.domain_id ?? null, s.address.toLowerCase(), s.reason, Date.now())
+      .bind(newId('sup'), s.domain_id ?? null, address, s.reason, Date.now())
       .run();
-    return c.json({ data: { ok: true } });
+    // Return the row's id (existing one on conflict) so the caller can undo.
+    const row = await c.env.DB.prepare(
+      "SELECT id FROM suppressions WHERE address = ? AND COALESCE(domain_id, '') = ?"
+    )
+      .bind(address, s.domain_id ?? '')
+      .first<{ id: string }>();
+    return c.json({ data: { ok: true, id: row?.id ?? null } });
   }
 );
 

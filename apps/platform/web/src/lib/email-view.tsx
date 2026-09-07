@@ -173,6 +173,21 @@ function splitTextQuoted(text: string): Split {
     : { main: text.trim(), quoted: null, kind };
 }
 
+/** Snippets stored before the inbound worker learned to strip history still
+ *  carry "On … wrote:" tails; trim them client-side the same way. */
+export function cleanSnippet(snippet: string | null): string | null {
+  if (!snippet) return snippet;
+  // Stored snippets are whitespace-collapsed, so the line markers have to be
+  // found mid-string rather than at line starts.
+  // Snippets are capped at 160 chars, so the "wrote:" tail may already be
+  // gone: the "On <weekday>," / "On <day> <month>" opener is enough.
+  const cut = snippet.search(
+    /\s(On\s(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s|\d{1,2}\s[A-Z][a-z]{2})|-{2,}\s*Original Message|Begin forwarded message|-{2,}\s*Forwarded message|From:\s.{1,120}?\sSubject:)/i
+  );
+  if (cut <= 0) return snippet;
+  return snippet.slice(0, cut).trim() || snippet;
+}
+
 /* ── component ───────────────────────────────────────────────────── */
 
 type Prepared =

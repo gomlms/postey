@@ -82,10 +82,7 @@ async function storeInbound(
 
   const text = parsed.text ?? null;
   const html = parsed.html ?? null;
-  const snippet = (text ?? stripTags(html ?? ''))
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 160);
+  const snippet = snippetOf(text, html);
 
   /* Thread to the outbound send this replies to: any id in References /
    * In-Reply-To that matches a provider_message_id we recorded. */
@@ -190,6 +187,49 @@ async function storeInbound(
 }
 
 const stripTags = (html: string): string => html.replace(/<[^>]+>/g, ' ');
+
+/* ── snippet ─────────────────────────────────────────────────────────
+ * The list row shows what the person typed, not the history their client
+ * appended. Same markers the dashboard's email-view uses to fold quotes;
+ * keep the two in sync. */
+const HISTORY_MARKERS = [
+  /^On\s.{4,160}\swrote:$/,
+  /^-{2,}\s*Original Message\s*-{2,}$/i,
+  /^_{8,}$/,
+  /^(-{2,}\s*)?(Begin forwarded message|Forwarded message)\b/i,
+];
+
+/** Tags → newlines where they break lines, so line-based markers still fire. */
+const htmlToLines = (html: string): string =>
+  html
+    .replace(/<(?:br|hr)\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|tr|li|h[1-6]|blockquote)>/gi, '\n')
+    .replace(/<blockquote[^>]*type="cite"[\s\S]*$/i, '')
+    .replace(/<div[^>]*class="(?:gmail_quote|yahoo_quoted|moz-cite-prefix)"[\s\S]*$/i, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>');
+
+function stripHistory(body: string): string {
+  const lines = body.replace(/\r\n?/g, '\n').split('\n');
+  let idx = lines.findIndex(
+    (l, i) =>
+      HISTORY_MARKERS.some(re => re.test(l.trim())) ||
+      l.startsWith('>') ||
+      // Apple Mail / Outlook forward header block: From: … Subject: within a few lines.
+      (/^From:/i.test(l.trim()) && lines.slice(i, i + 6).some(n => /^Subject:/i.test(n.trim())))
+  );
+  if (idx < 0) return body;
+  const main = lines.slice(0, idx).join('\n').trim();
+  return main || body;
+}
+
+function snippetOf(text: string | null, html: string | null): string {
+  const source = text ?? (html ? htmlToLines(html) : '');
+  return stripHistory(source).replace(/\s+/g, ' ').trim().slice(0, 160);
+}
 
 /** Mark the pending receiving probe for this domain as delivered - but only
  *  when the nonce matches what the api worker wrote to settings, so stray or
