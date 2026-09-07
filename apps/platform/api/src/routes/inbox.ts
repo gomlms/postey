@@ -54,6 +54,20 @@ app.post(
     if (domain.status !== 'active') {
       return c.json({ error: `${domain.name} is not active - verify & activate it first` }, 409);
     }
+    // Strict: an address on a domain whose mail can't reach the inbound
+    // worker would only ever bounce. Receiving must be proven by the probe.
+    const probe = await readProbe(c, domain.id);
+    if (probe.status !== 'verified') {
+      return c.json(
+        {
+          error:
+            `Inbox is not on for ${domain.name} - receiving hasn't been verified. ` +
+            `Open its Inbox pill on the Domains page: enable Email Routing, point the catch-all ` +
+            `at the inbound worker, and send the test probe. Addresses can be created once it lands.`,
+        },
+        409
+      );
+    }
     if (local_part.toLowerCase().startsWith('unsubscribe')) {
       return c.json({ error: 'unsubscribe@ is reserved for the suppression handler' }, 409);
     }

@@ -1081,12 +1081,19 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
   const navigate = useNavigate({ from: '/inbox' });
   const domains = useQuery({
     queryKey: ['domains'],
-    queryFn: () => api.get<{ id: string; name: string; status: string }[]>('/api/domains'),
+    queryFn: () =>
+      api.get<{ id: string; name: string; status: string; probe?: { status: string } }[]>(
+        '/api/domains'
+      ),
   });
-  const active = domains.data?.filter(d => d.status === 'active') ?? [];
+  /* Only domains whose receiving path is proven (probe landed) can take an
+   * address - the API refuses the rest, so don't offer them. */
+  const ready =
+    domains.data?.filter(d => d.status === 'active' && d.probe?.status === 'verified') ?? [];
+  const notReady = (domains.data?.length ?? 0) - ready.length;
   const [local, setLocal] = useState('');
   const [domainId, setDomainId] = useState('');
-  const chosen = domainId || active[0]?.id || '';
+  const chosen = domainId || ready[0]?.id || '';
 
   const create = useMutation({
     mutationFn: () =>
@@ -1103,6 +1110,33 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
     e.preventDefault();
     if (local && chosen) create.mutate();
   };
+
+  if (domains.data && ready.length === 0) {
+    return (
+      <Modal
+        title="New inbox address"
+        sub="Addresses need a domain whose Inbox is on."
+        onClose={onClose}
+      >
+        <p className="mt-4 rounded-[10px] bg-warn-soft px-3.5 py-3 text-[12.5px] leading-relaxed text-warn">
+          {domains.data.length === 0
+            ? 'No domain yet. Add one on the Domains page, turn on Sending, then Inbox.'
+            : 'Receiving has not been verified on any domain. Open the Inbox pill on the Domains page: enable Email Routing, point the catch-all at the inbound worker, and send the test probe. Once it lands, addresses can be created here.'}
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Link
+            to="/domains"
+            className="rounded-[10px] bg-accent px-4 py-2 text-[13.5px] font-medium text-white transition hover:bg-accent-deep"
+          >
+            Open Domains
+          </Link>
+        </div>
+      </Modal>
+    );
+  }
 
   return (
     <Modal
@@ -1129,14 +1163,15 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
                 full
                 value={chosen}
                 onChange={setDomainId}
-                options={active.map(d => ({ value: d.id, label: d.name }))}
+                options={ready.map(d => ({ value: d.id, label: d.name }))}
               />
             </Field>
           </div>
         </div>
-        {!active.length && (
-          <p className="rounded-[10px] bg-warn-soft px-3.5 py-2.5 text-xs leading-relaxed text-warn">
-            No active domain - verify &amp; activate one on the Domains page first.
+        {notReady > 0 && (
+          <p className="text-[11.5px] leading-relaxed text-ink-soft">
+            {notReady} domain{notReady === 1 ? ' is' : 's are'} not listed because Inbox is not on
+            for {notReady === 1 ? 'it' : 'them'} yet - turn it on from the Domains page.
           </p>
         )}
         <ErrorNote error={create.error} />
