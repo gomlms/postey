@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState, type FormEvent, type ReactElement } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInstanceConfig } from '@/lib/instance';
 import { api } from '@/lib/api';
 import { Button, Dropdown, ErrorNote, Field, Input, Modal, PageHeader } from '@/lib/ui';
 
@@ -185,14 +186,7 @@ interface KeyRow {
 
 function McpPage(): ReactElement {
   const qc = useQueryClient();
-  const config = useQuery({
-    queryKey: ['instance-config'],
-    queryFn: async () => {
-      const res = await fetch('/api/config');
-      return (await res.json()) as { sendUrl: string | null };
-    },
-    staleTime: Infinity,
-  });
+  const config = useInstanceConfig();
   const keys = useQuery({ queryKey: ['keys'], queryFn: () => api.get<KeyRow[]>('/api/keys') });
   const domains = useQuery({
     queryKey: ['domains'],
@@ -228,7 +222,7 @@ function McpPage(): ReactElement {
     if (name) create.mutate();
   };
 
-  const sendUrl = config.data?.sendUrl ?? 'https://<your-send-worker>';
+  const sendUrl = config?.sendUrl ?? 'https://<your-send-worker>';
   const mcpUrl = `${sendUrl}/api/mcp`;
   const activeKeys = keys.data?.filter(k => !k.revoked_at) ?? [];
   const selected = activeKeys.find(k => k.id === keyId);

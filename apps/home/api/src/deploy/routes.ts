@@ -437,6 +437,17 @@ export const deployRoute = app
     return c.json({ data: { version: manifest.version, uploadedAt: manifest.uploadedAt } });
   })
 
+  // Release notes for every published version, newest first. Written by
+  // installer/upload-release.mjs from CHANGELOG.md; read by /update and
+  // /changelog on postey.app and, cross-origin, by instance dashboards.
+  .get('/changelog', async c => {
+    const obj = await c.env.RELEASES.get('current/changelog.json');
+    if (!obj) return c.json({ error: 'No changelog published' }, 404);
+    c.header('Access-Control-Allow-Origin', '*');
+    c.header('Cache-Control', 'public, max-age=300');
+    return c.json({ data: await obj.json() });
+  })
+
   // Run the deploy, streaming step events as SSE. Idempotent - a retry after
   // a failure resumes from existing resources.
   .post('/instance/:id/provision', zValidator('json', startSchema), async c => {

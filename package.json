@@ -18,7 +18,10 @@
     "format": "prettier --write \"apps/**/src/**/*.{ts,tsx}\"",
     "clean": "turbo run clean && rimraf node_modules .turbo",
     "release:build": "node installer/build-release.mjs",
-    "release:upload": "node installer/upload-release.mjs"
+    "release:upload": "node installer/upload-release.mjs",
+    "changelog:check": "node installer/changelog.mjs --check",
+    "postey:notes": "node installer/changelog.mjs notes",
+    "postey:release": "node installer/release.mjs"
   },
   "devDependencies": {
     "prettier": "^3.2.5",

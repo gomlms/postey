@@ -167,12 +167,15 @@ export async function readSse(
 export function WizardShell({
   title,
   subtitle,
+  link,
   progress,
   danger = false,
   children,
 }: {
   title: string;
   subtitle: string;
+  /** Optional quiet link under the subtitle (e.g. release notes). */
+  link?: { href: string; label: string };
   progress: { current: number; total: number };
   danger?: boolean;
   children: ReactNode;
@@ -204,6 +207,14 @@ export function WizardShell({
           </a>
           <h1 className="display mt-3 font-display text-[27px] text-ink">{title}</h1>
           <p className="mt-1 text-[13.5px] text-ink-soft">{subtitle}</p>
+          {link && (
+            <a
+              href={link.href}
+              className="mt-2 text-[12px] font-medium text-ink-soft underline decoration-line underline-offset-[3px] transition hover:text-ink"
+            >
+              {link.label}
+            </a>
+          )}
         </div>
         <div className="mb-8 flex items-center justify-center gap-2" aria-hidden>
           {Array.from({ length: progress.total }, (_, i) => (

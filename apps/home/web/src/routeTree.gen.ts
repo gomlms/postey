@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
+import { Route as ChangelogRouteImport } from './routes/changelog'
 import { Route as DeployRouteImport } from './routes/deploy'
 import { Route as DestroyRouteImport } from './routes/destroy'
 import { Route as DocsRouteImport } from './routes/docs'
@@ -24,6 +25,11 @@ const IndexRoute = IndexRouteImport.update({
 const AdminRoute = AdminRouteImport.update({
   id: '/admin',
   path: '/admin',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ChangelogRoute = ChangelogRouteImport.update({
+  id: '/changelog',
+  path: '/changelog',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DeployRoute = DeployRouteImport.update({
@@ -50,6 +56,7 @@ const UpdateRoute = UpdateRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
+  '/changelog': typeof ChangelogRoute
   '/deploy': typeof DeployRoute
   '/destroy': typeof DestroyRoute
   '/docs': typeof DocsRoute
@@ -58,6 +65,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
+  '/changelog': typeof ChangelogRoute
   '/deploy': typeof DeployRoute
   '/destroy': typeof DestroyRoute
   '/docs': typeof DocsRoute
@@ -67,6 +75,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
+  '/changelog': typeof ChangelogRoute
   '/deploy': typeof DeployRoute
   '/destroy': typeof DestroyRoute
   '/docs': typeof DocsRoute
@@ -74,15 +83,26 @@ export interface FileRoutesById {
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/admin' | '/deploy' | '/destroy' | '/docs' | '/update'
+  fullPaths:
+    '/' | '/admin' | '/changelog' | '/deploy' | '/destroy' | '/docs' | '/update'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/admin' | '/deploy' | '/destroy' | '/docs' | '/update'
-  id: '__root__' | '/' | '/admin' | '/deploy' | '/destroy' | '/docs' | '/update'
+  to:
+    '/' | '/admin' | '/changelog' | '/deploy' | '/destroy' | '/docs' | '/update'
+  id:
+    | '__root__'
+    | '/'
+    | '/admin'
+    | '/changelog'
+    | '/deploy'
+    | '/destroy'
+    | '/docs'
+    | '/update'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdminRoute: typeof AdminRoute
+  ChangelogRoute: typeof ChangelogRoute
   DeployRoute: typeof DeployRoute
   DestroyRoute: typeof DestroyRoute
   DocsRoute: typeof DocsRoute
@@ -103,6 +123,13 @@ declare module '@tanstack/react-router' {
       path: '/admin'
       fullPath: '/admin'
       preLoaderRoute: typeof AdminRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/changelog': {
+      id: '/changelog'
+      path: '/changelog'
+      fullPath: '/changelog'
+      preLoaderRoute: typeof ChangelogRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/deploy': {
@@ -139,6 +166,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRoute: AdminRoute,
+  ChangelogRoute: ChangelogRoute,
   DeployRoute: DeployRoute,
   DestroyRoute: DestroyRoute,
   DocsRoute: DocsRoute,

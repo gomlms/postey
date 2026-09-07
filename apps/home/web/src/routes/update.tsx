@@ -20,6 +20,7 @@ import {
   type ResumeState,
   type StepEvent,
 } from '../deploy/shared';
+import { ReleaseNotes, entriesBetween, useChangelog } from '../changelog/shared';
 
 export const Route = createFileRoute('/update')({
   component: UpdateWizard,
@@ -102,13 +103,16 @@ function UpdateWizard(): ReactElement {
   const [error, setError] = useState('');
   const [state, setState] = useState<ResumeState | null>(null);
   const [latest, setLatest] = useState<string | null>(null);
+  const changelog = useChangelog();
   const [steps, setSteps] = useState<StepEvent[]>([]);
   const [result, setResult] = useState<{ apiUrl: string; claimCode?: string } | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const startedRef = useRef(false);
 
   useEffect(() => {
-    void wizardApi<{ version?: string }>('/latest-version')
+    // Cache-busted: the endpoint is edge-cached five minutes for instance
+    // banners, but the wizard must offer the release that is live right now.
+    void wizardApi<{ version?: string }>(`/latest-version?bust=${Date.now()}`)
       .then(d => setLatest(d.version ?? null))
       .catch(() => undefined);
   }, []);
@@ -200,6 +204,13 @@ function UpdateWizard(): ReactElement {
       : state.sendingDomain.zoneName
     : '';
   const upToDate = Boolean(latest && state?.deployedVersion && latest === state.deployedVersion);
+  // What this update brings: every release after the one recorded at the
+  // last update, up to the latest. Without a recorded version, just the latest.
+  const pending = changelog
+    ? state?.deployedVersion
+      ? entriesBetween(changelog, state.deployedVersion, latest ?? undefined)
+      : changelog.slice(0, 1)
+    : [];
 
   const currentStep = currentStepLabel(steps);
 
@@ -240,6 +251,7 @@ function UpdateWizard(): ReactElement {
     <WizardShell
       title="Update Postey"
       subtitle="In place, idempotent - your data and keys are untouched"
+      link={{ href: '/changelog', label: latest ? `What's new in v${latest}` : 'Release notes' }}
       progress={{ current: PHASE_INDEX[phase], total: 3 }}
     >
       {phase === 'loading' && (
@@ -315,6 +327,26 @@ function UpdateWizard(): ReactElement {
             </p>
           ) : null}
           <FlightCheck />
+          {!upToDate && pending.length > 0 && (
+            <div className="mt-4 rounded-2xl border border-line-soft bg-paper px-4 py-4">
+              <p className="mb-3 text-[10px] font-extrabold uppercase tracking-[0.08em] text-ink-soft">
+                What this update brings
+              </p>
+              <div className="max-h-[260px] space-y-5 overflow-y-auto pr-1">
+                {pending.map(entry => (
+                  <ReleaseNotes key={entry.version} entry={entry} />
+                ))}
+              </div>
+              {pending.length > 1 && (
+                <p className="mt-3 text-[11px] text-ink-soft">
+                  {pending.length} releases since v{state?.deployedVersion}.{' '}
+                  <a href="/changelog" className="underline underline-offset-2 hover:text-ink">
+                    Full changelog
+                  </a>
+                </p>
+              )}
+            </div>
+          )}
           <p className="mt-3 text-[11.5px] leading-relaxed text-ink-soft">
             A failed update never takes down the running version, and the run resumes safely if
             interrupted.

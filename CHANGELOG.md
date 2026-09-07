@@ -1,0 +1,297 @@
+# Changelog
+
+Platform releases only: what a self-hosted instance receives when it updates.
+Work on postey.app itself (landing page, docs, deploy wizard, operator admin)
+ships separately and is not listed here.
+
+## Unreleased
+
+### Added
+
+- Account menu in the sidebar footer: check for updates against postey.app without leaving the dashboard, open the release notes, destroy the instance (a briefing of exactly what gets deleted, then the postey.app destroy wizard opens with the instance pre-filled), and sign out.
+- Release notes are published with every release and shown on postey.app/changelog and in the update wizard as "what this update brings".
+
+## 0.0.45 - 2026-09-07
+
+### Changed
+
+- Inbox addresses can only be created on a domain whose receiving path is verified (routing enabled and the self-probe delivered), so an address never exists that mail cannot reach.
+
+## 0.0.44 - 2026-09-07
+
+### Changed
+
+- One sidebar for both capabilities: Overview and Domains on top, then Sending (Emails, Templates, Suppressions), Inbox (All mail and the addresses under it), and Integrations (API keys, Webhooks, MCP server). The product switcher and the separate Inbox theme are gone.
+- Inbox addresses nest under All mail, grouped by domain.
+
+## 0.0.43 - 2026-09-07
+
+### Changed
+
+- Each domain on the Domains page shows a Sending pill and an Inbox pill, and each pill opens its own setup modal with the checks for that capability.
+
+## 0.0.42 - 2026-09-07
+
+### Changed
+
+- The Domains page has one "Active & pending" pill per domain instead of several status badges, follows a domain whose zone moved, and shows loaders while it fetches.
+
+## 0.0.41 - 2026-09-07
+
+### Changed
+
+- Inbox list rows are tidier, and long threads fold their older messages.
+- Suppressing a sender from the inbox asks for confirmation and shows exactly which address gets suppressed.
+- The Suppressions page shows loaders instead of an empty flash while it fetches.
+
+## 0.0.40 - 2026-09-07
+
+### Changed
+
+- The inbox thread pane opens every message, folds forwarded history, and shows who is in the conversation and whose turn it is.
+
+## 0.0.39 - 2026-09-06
+
+### Changed
+
+- The inbox lists one row per conversation, threads on the full `References` chain, opens the newest conversation automatically, and shows skeleton loaders while it fetches.
+
+## 0.0.38 - 2026-09-02
+
+### Fixed
+
+- Compose and reply with attachments failed with `E_VALIDATION_ERROR`.
+
+## 0.0.37 - 2026-09-02
+
+### Added
+
+- Compose from the dashboard: a floating composer sends from any inbox address, with attachments, and the sent thread appears in the inbox list.
+
+### Changed
+
+- The inbox is a conversation view: whole threads render together with collapse and expand, in a plain mail-client layout.
+
+## 0.0.36 - 2026-09-02
+
+### Added
+
+- `GET /api/conversations/:id` returns a whole exchange, sends and replies, in order, for any message id, and marks inbound messages read.
+- The MCP server gains `get_conversation`.
+
+### Changed
+
+- `email.reply.received` webhooks carry the parsed text and the attachment manifest inline, so a receiver never needs a second call.
+
+## 0.0.35 - 2026-09-02
+
+### Added
+
+- Agents can read inbound attachment content through the API and MCP tools.
+
+## 0.0.34 - 2026-09-02
+
+### Added
+
+- Inbound attachments are stored and listed on each message, and image attachments referenced by the body render inline.
+- The Domains page shows each domain's receiving status.
+
+## 0.0.33 - 2026-09-02
+
+### Added
+
+- Webhook "Send test" delivers one signed sample event to the endpoint.
+
+### Fixed
+
+- Webhook event validation rejected `email.reply.received` when subscribing.
+
+## 0.0.32 - 2026-09-02
+
+### Added
+
+- Verify receiving: an MX check proves Email Routing is enabled, and a self-probe proves mail reaches the inbound Worker end to end, without any Cloudflare token.
+
+### Changed
+
+- Only active domains are offered wherever a domain can be acted on (address creation, key, template, suppression and MCP scopes).
+
+## 0.0.31 - 2026-09-02
+
+### Changed
+
+- Inbox messages render their HTML inline, sanitized, with quoted history folded behind a toggle.
+
+## 0.0.30 - 2026-09-01
+
+### Added
+
+- The MCP server gains `reply_to`, so an agent can answer an inbound message from the address that received it.
+
+## 0.0.29 - 2026-09-01
+
+### Added
+
+- Inbox addresses can be removed, and replies from the dashboard can be sent as HTML.
+
+## 0.0.28 - 2026-09-01
+
+### Added
+
+- Inbox: mail sent to an address on your domain is received, threaded against the send it answers, and shown in the dashboard. Replies trigger the `email.reply.received` webhook, and agents read them with `list_replies` and `get_reply`.
+
+## 0.0.27 - 2026-08-31
+
+### Added
+
+- Templates can send a test email to any address from the editor.
+
+### Fixed
+
+- The template preview no longer flickers while typing.
+
+## 0.0.26 - 2026-08-31
+
+### Added
+
+- An MCP server tab with the connection details and the tool list.
+- The domain verify modal explains each DNS record it checks, and the webhook page shows signature verification snippets.
+
+## 0.0.25 - 2026-08-31
+
+### Changed
+
+- Sends are delivered inline in the request path and the API returns Cloudflare's real answer (200, 429 with `Retry-After`, 422, 502). The send queue is gone; only the events queue remains.
+- The settings tab and quota modeling are removed: Cloudflare enforces the limits, so the dashboard no longer guesses at them.
+
+## 0.0.24 - 2026-08-31
+
+### Changed
+
+- Webhooks are a table with a detail drawer that shows the deliveries log.
+
+## 0.0.23 - 2026-08-31
+
+### Changed
+
+- Suppressions are a table with status filter chips.
+
+### Fixed
+
+- Filter dropdowns closed when clicking inside them.
+
+## 0.0.22 - 2026-08-31
+
+### Changed
+
+- Creating keys, templates, domains, and webhooks happens in modals, and revoking a key asks for confirmation.
+
+## 0.0.21 - 2026-08-31
+
+### Changed
+
+- The dashboard uses the Postey logo as its favicon.
+
+## 0.0.20 - 2026-08-31
+
+### Changed
+
+- The template editor is full screen, and every code field uses the same light CodeMirror editor.
+
+## 0.0.19 - 2026-08-31
+
+### Changed
+
+- Templates are created and edited in modals with a CodeMirror HTML editor.
+
+## 0.0.18 - 2026-08-31
+
+### Added
+
+- A "How to send" modal with copy-paste snippets for the current key and domain.
+
+### Fixed
+
+- DNS verification reported a verified domain as pending in some cases.
+
+## 0.0.17 - 2026-08-31
+
+### Added
+
+- Domains can be archived, and an info drawer shows each domain's records and status.
+
+### Changed
+
+- Destructive actions on domains ask for confirmation.
+
+## 0.0.16 - 2026-08-31
+
+### Changed
+
+- Each email has its own detail page, and the email log's filters can be reset in one click.
+
+## 0.0.15 - 2026-08-31
+
+### Changed
+
+- The sidebar footer is flat: the update notice is a link row and the avatar is an icon.
+
+## 0.0.14 - 2026-08-31
+
+### Changed
+
+- The overview chart labels every day.
+
+## 0.0.13 - 2026-08-31
+
+### Added
+
+- The Emails page has a filter bar with domain and status dropdowns, status chips, and cursor paging.
+
+## 0.0.12 - 2026-08-31
+
+### Added
+
+- The Overview shows a daily send chart, delivery tiles, and a needs-attention list.
+
+## 0.0.11 - 2026-08-31
+
+### Changed
+
+- Linen light theme with a rail sidebar.
+
+## 0.0.10 - 2026-08-31
+
+### Changed
+
+- Cream and Neon Coral dashboard theme.
+
+## 0.0.9 - 2026-08-27
+
+### Added
+
+- Delivery status comes from Cloudflare Email Sending event subscriptions, so the email log shows what actually happened to each message.
+
+## 0.0.8 - 2026-08-25
+
+### Added
+
+- Copy-paste send snippets in the dashboard.
+
+## 0.0.7 - 2026-08-25
+
+### Changed
+
+- API keys, templates, and suppressions are scoped per domain.
+
+## 0.0.6 - 2026-08-25
+
+### Added
+
+- Attachments, Resend-compatible, stored in R2.
+
+## 0.0.5 - 2026-08-25
+
+### Added
+
+- First release: self-hosted transactional email on Cloudflare with a Resend-compatible send API, domains with DNS verification, API keys, templates, suppressions, webhooks, and an email log.

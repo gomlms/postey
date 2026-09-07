@@ -1,0 +1,386 @@
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  Check,
+  ChevronUp,
+  CircleAlert,
+  ExternalLink,
+  LogOut,
+  RefreshCw,
+  ScrollText,
+  Sparkles,
+  Trash2,
+  UserRound,
+} from 'lucide-react';
+import { api } from './api';
+import {
+  changelogUrl,
+  destroyUrl,
+  updateUrl,
+  useCheckForUpdates,
+  useInstanceConfig,
+  useLatestVersion,
+} from './instance';
+
+/**
+ * Sidebar footer account menu. The footer row is the trigger; a raised card
+ * opens above it. Everyday items first (check for updates, release notes),
+ * the instance-level action behind a hairline, sign out last. Update and
+ * destroy only appear on wizard-deployed instances - on a dev or hand-deployed
+ * build the menu is the email, release notes, and sign out.
+ */
+export function AccountMenu({ email }: { email: string | undefined }): ReactElement {
+  const [open, setOpen] = useState(false);
+  const [destroyOpen, setDestroyOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const queryClient = useQueryClient();
+  const config = useInstanceConfig();
+  const latest = useLatestVersion();
+  const checkForUpdates = useCheckForUpdates();
+  const wizardDeployed = Boolean(config?.version && config.deployInstanceId);
+
+  type CheckState =
+    | { kind: 'idle' }
+    | { kind: 'checking' }
+    | { kind: 'current' }
+    | { kind: 'available'; version: string }
+    | { kind: 'failed' };
+  const [check, setCheck] = useState<CheckState>({ kind: 'idle' });
+
+  // Outside click and Escape close the menu; the result of a check is left
+  // visible until then, so it is actually seen.
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent): void => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) setCheck({ kind: 'idle' });
+  }, [open]);
+
+  const runCheck = async (): Promise<void> => {
+    setCheck({ kind: 'checking' });
+    try {
+      const version = await checkForUpdates();
+      if (!version) setCheck({ kind: 'failed' });
+      else if (version === config?.version) setCheck({ kind: 'current' });
+      else setCheck({ kind: 'available', version });
+    } catch {
+      setCheck({ kind: 'failed' });
+    }
+  };
+
+  const signOut = async (): Promise<void> => {
+    await api.post('/api/auth/logout');
+    queryClient.clear();
+    window.location.href = '/login';
+  };
+
+  const updateAvailable = Boolean(wizardDeployed && latest && latest !== config?.version);
+  const statusDot = !config?.version
+    ? 'bg-line'
+    : updateAvailable
+      ? 'bg-accent'
+      : latest
+        ? 'bg-ok'
+        : 'bg-line';
+  const statusText = !config?.version
+    ? 'local build'
+    : updateAvailable
+      ? `v${latest} available`
+      : latest
+        ? 'up to date'
+        : wizardDeployed
+          ? ''
+          : 'not wizard-deployed';
+
+  // Layout only; every item names its own colors so danger tones never
+  // fight the default in the cascade.
+  const item =
+    'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition disabled:cursor-default';
+  const plain = `${item} text-ink hover:bg-paper`;
+
+  return (
+    <div ref={wrapRef} className="relative">
+      {destroyOpen && <DestroyDialog onClose={() => setDestroyOpen(false)} />}
+
+      {open && (
+        <div
+          role="menu"
+          className="absolute bottom-[calc(100%+6px)] left-3 z-40 w-[236px] rounded-[14px] border border-line-soft bg-card p-1.5 shadow-[0_24px_60px_-18px_rgba(30,25,18,0.45),0_2px_6px_rgba(30,25,18,0.06)]"
+        >
+          <div className="-mx-1.5 -mt-1.5 mb-1.5 rounded-t-[14px] border-b border-line-soft bg-paper px-3 py-2.5">
+            <p className="truncate text-[12.5px] font-semibold text-ink">{email}</p>
+            <p className="mt-1 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-soft">
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />
+              {config?.version ? `v${config.version}` : 'dev'}
+              {statusText && <span> · {statusText}</span>}
+            </p>
+          </div>
+
+          {wizardDeployed && (
+            <CheckItem
+              state={check}
+              className={item}
+              onClick={() => void runCheck()}
+              updateHref={updateUrl(config)}
+            />
+          )}
+
+          <a
+            href={changelogUrl}
+            target="_blank"
+            rel="noreferrer"
+            role="menuitem"
+            className={plain}
+            onClick={() => setOpen(false)}
+          >
+            <ScrollText className="h-[15px] w-[15px] shrink-0 text-ink-soft" />
+            Release notes
+            <span className="ml-auto font-mono text-[10px] text-ink-soft/70">↗</span>
+          </a>
+
+          {wizardDeployed && (
+            <>
+              <div className="mx-1 my-1.5 h-px bg-line-soft" />
+              <button
+                type="button"
+                role="menuitem"
+                className={`${item} text-ink-soft hover:bg-bad-soft hover:text-bad`}
+                onClick={() => {
+                  setOpen(false);
+                  setDestroyOpen(true);
+                }}
+              >
+                <Trash2 className="h-[15px] w-[15px] shrink-0" />
+                Destroy this instance…
+              </button>
+            </>
+          )}
+
+          <div className="mx-1 my-1.5 h-px bg-line-soft" />
+          <button
+            type="button"
+            role="menuitem"
+            className={`${item} text-bad hover:bg-bad-soft`}
+            onClick={() => void signOut()}
+          >
+            <LogOut className="h-[15px] w-[15px] shrink-0" />
+            Sign out
+          </button>
+        </div>
+      )}
+
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className={`flex w-full items-center gap-2.5 border-t border-[#ded5c6] px-4 py-3.5 text-left transition hover:bg-card/55 ${
+          open ? 'bg-card/55' : ''
+        }`}
+      >
+        <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full bg-ink-deep text-cream">
+          <UserRound className="h-3.5 w-3.5" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[11.5px] text-ink-soft">{email}</span>
+        </span>
+        <ChevronUp
+          className={`h-3.5 w-3.5 shrink-0 text-ink-soft transition-transform ${open ? '' : 'rotate-180'}`}
+        />
+      </button>
+    </div>
+  );
+}
+
+/** "Check for updates" stays in place and changes its label with the answer;
+ *  the "available" state is a link to the update wizard. */
+function CheckItem({
+  state,
+  className,
+  onClick,
+  updateHref,
+}: {
+  state:
+    | { kind: 'idle' }
+    | { kind: 'checking' }
+    | { kind: 'current' }
+    | { kind: 'available'; version: string }
+    | { kind: 'failed' };
+  className: string;
+  onClick: () => void;
+  updateHref: string;
+}): ReactElement {
+  const icon = 'h-[15px] w-[15px] shrink-0';
+  if (state.kind === 'available') {
+    return (
+      <a
+        href={updateHref}
+        target="_blank"
+        rel="noreferrer"
+        role="menuitem"
+        className={`${className} text-accent-deep hover:bg-accent-soft/60`}
+      >
+        <Sparkles className={`${icon} text-accent`} />v{state.version} available
+        <span className="ml-auto font-mono text-[10px]">→</span>
+      </a>
+    );
+  }
+  const label: Record<Exclude<typeof state.kind, 'available'>, ReactNode> = {
+    idle: (
+      <>
+        <RefreshCw className={`${icon} text-ink-soft`} />
+        Check for updates
+      </>
+    ),
+    checking: (
+      <>
+        <RefreshCw className={`${icon} animate-spin text-ink-soft motion-reduce:animate-none`} />
+        Checking…
+      </>
+    ),
+    current: (
+      <>
+        <Check className={`${icon} text-ok`} />
+        <span className="text-ok">Up to date</span>
+      </>
+    ),
+    failed: (
+      <>
+        <CircleAlert className={`${icon} text-bad`} />
+        <span className="text-bad">Couldn't reach postey.app</span>
+      </>
+    ),
+  };
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      className={`${className} text-ink hover:bg-paper`}
+      disabled={state.kind === 'checking'}
+      onClick={onClick}
+    >
+      {label[state.kind]}
+    </button>
+  );
+}
+
+/**
+ * What "destroy" means, before anyone leaves for the wizard. The wizard on
+ * postey.app does the actual teardown and asks for the instance name to be
+ * typed; this is the plain-language briefing so nobody arrives there
+ * surprised. Opens the wizard in a new tab with this instance pre-filled.
+ * The list mirrors the engine's destroy plan: workers, queues, bucket, D1.
+ */
+function DestroyDialog({ onClose }: { onClose: () => void }): ReactElement {
+  const config = useInstanceConfig();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const removed: { label: string; detail: string }[] = [
+    { label: 'Three Workers', detail: 'send, dashboard, inbound' },
+    { label: 'Database', detail: 'emails, inbox, templates, keys, suppressions' },
+    { label: 'Events queue', detail: 'delivery lifecycle events' },
+    { label: 'Bodies bucket', detail: 'stored email bodies and attachments' },
+  ];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1916]/40 p-4 backdrop-blur-[1.5px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label="Destroy this instance"
+        className="w-full max-w-[440px] rounded-2xl border border-line-soft bg-card p-6 shadow-[0_32px_80px_-20px_rgba(30,25,18,0.5)]"
+      >
+        <div className="mb-3.5 flex items-center gap-3">
+          <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[10px] bg-bad-soft text-bad">
+            <AlertTriangle className="h-[17px] w-[17px]" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-[15.5px] font-semibold text-ink">
+              {config?.sendingDomain ? (
+                <>
+                  Destroy{' '}
+                  <code className="rounded-[5px] bg-paper-deep px-1.5 py-0.5 font-mono text-[14px] font-medium">
+                    {config.sendingDomain}
+                  </code>?
+                </>
+              ) : (
+                'Destroy this instance?'
+              )}
+            </h2>
+            <p className="mt-0.5 text-xs text-ink-soft">
+              Everything Postey created in your Cloudflare account is removed. There is no undo.
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-paper px-3.5 py-3">
+          <p className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-soft">
+            Removed from your account
+          </p>
+          <ul className="flex flex-col gap-1.5">
+            {removed.map((r) => (
+              <li key={r.label} className="flex items-baseline gap-2.5 text-[13px]">
+                <span aria-hidden className="h-1 w-1 shrink-0 rounded-full bg-line" />
+                <span className="font-medium text-ink">{r.label}</span>
+                <span className="text-ink-soft">{r.detail}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="mt-2.5 rounded-xl bg-warn-soft px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#6b4a00]">
+          Your domain, DNS records, and Email Routing stay as they are. Mail sent to inbox addresses
+          will bounce once the inbound Worker is gone.
+        </div>
+        <p className="mt-3 text-[12px] leading-relaxed text-ink-soft">
+          Nothing is deleted yet. The wizard on postey.app asks you to type the instance name before
+          it removes anything.
+        </p>
+
+        <div className="mt-4 flex justify-end gap-2 border-t border-line-soft pt-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-[10px] border border-line bg-card px-4 py-2 text-[13px] font-medium text-ink transition hover:bg-paper"
+          >
+            Cancel
+          </button>
+          <a
+            href={destroyUrl(config)}
+            target="_blank"
+            rel="noreferrer"
+            onClick={onClose}
+            className="inline-flex items-center gap-1.5 rounded-[10px] bg-bad px-4 py-2 text-[13px] font-semibold text-white transition hover:brightness-90"
+          >
+            Continue on postey.app
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+}

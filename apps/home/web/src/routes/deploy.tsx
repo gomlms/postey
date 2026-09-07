@@ -285,6 +285,7 @@ function DeployWizard(): ReactElement {
     <WizardShell
       title="Deploy Postey"
       subtitle="Your own email platform, in your Cloudflare account"
+      link={{ href: '/changelog', label: 'Release notes' }}
       progress={{ current: PHASE_INDEX[phase], total: 5 }}
     >
       {phase === 'intro' && (

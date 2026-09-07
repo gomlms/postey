@@ -34,6 +34,12 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
             <Link to="/docs" className="rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink">
               Docs
             </Link>
+            <Link
+              to="/changelog"
+              className="rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink"
+            >
+              Changelog
+            </Link>
           </nav>
           <div className="flex-1" />
           <Link
@@ -97,6 +103,11 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
                   <a href="/docs#api" className="hover:text-ink">
                     API reference
                   </a>
+                </li>
+                <li>
+                  <Link to="/changelog" className="hover:text-ink">
+                    Changelog
+                  </Link>
                 </li>
               </ul>
             </div>

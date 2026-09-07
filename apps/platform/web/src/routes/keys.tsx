@@ -1,6 +1,7 @@
 import { useState, type ReactElement, type FormEvent } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInstanceConfig } from '@/lib/instance';
 import { api, fmtTime } from '@/lib/api';
 import { lazy, Suspense } from 'react';
 import { Code } from 'lucide-react';
@@ -68,23 +69,16 @@ claude mcp add --transport http postey ${sendUrl}/api/mcp \\
 function SendSnippets({ apiKey }: { apiKey: string | null }): ReactElement {
   const [lang, setLang] = useState<Lang>('curl');
   const [copied, setCopied] = useState(false);
-  const config = useQuery({
-    queryKey: ['instance-config'],
-    queryFn: async () => {
-      const res = await fetch('/api/config');
-      return (await res.json()) as { sendUrl: string | null; sendingDomain: string | null };
-    },
-    staleTime: Infinity,
-  });
+  const config = useInstanceConfig();
   const domains = useQuery({
     queryKey: ['domains'],
     queryFn: () => api.get<{ id: string; name: string; status: string }[]>('/api/domains'),
   });
 
-  const sendUrl = config.data?.sendUrl ?? 'https://<your-send-worker>';
+  const sendUrl = config?.sendUrl ?? 'https://<your-send-worker>';
   const domain =
     domains.data?.find(d => d.status === 'active')?.name ??
-    config.data?.sendingDomain ??
+    config?.sendingDomain ??
     'your-domain.com';
   const snippet = buildSnippet(lang, sendUrl, apiKey ?? '<YOUR_API_KEY>', `hello@${domain}`);
 

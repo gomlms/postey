@@ -1,6 +1,6 @@
 import { type ReactElement } from 'react';
 import { createRootRoute, Link, Outlet, useRouterState, Navigate } from '@tanstack/react-router';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
   Gauge,
   Globe,
@@ -12,12 +12,13 @@ import {
   Send,
   ShieldOff,
   Sparkles,
-  UserRound,
   Webhook,
   type LucideIcon,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { Skeleton } from '@/lib/ui';
+import { AccountMenu } from '@/lib/account-menu';
+import { updateUrl, useInstanceConfig, useLatestVersion } from '@/lib/instance';
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -61,11 +62,6 @@ const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = 
   },
 ];
 
-interface InstanceConfig {
-  version: string | null;
-  deployInstanceId: string | null;
-}
-
 export interface InboxAddressRow {
   id: string;
   local_part: string;
@@ -76,37 +72,20 @@ export interface InboxAddressRow {
 }
 
 function UpdatePill(): ReactElement | null {
-  const config = useQuery({
-    queryKey: ['instance-config'],
-    queryFn: async () => {
-      const res = await fetch('/api/config');
-      return (await res.json()) as InstanceConfig;
-    },
-    staleTime: Infinity,
-  });
-  const latest = useQuery({
-    queryKey: ['latest-version'],
-    queryFn: async () => {
-      const res = await fetch('https://postey.app/api/deploy/latest-version');
-      const data = (await res.json()) as { data?: { version?: string } };
-      return data.data?.version ?? null;
-    },
-    staleTime: 30 * 60_000,
-    retry: false,
-  });
-  const current = config.data?.version;
-  const instanceId = config.data?.deployInstanceId;
-  if (!current || !instanceId || !latest.data || latest.data === current) return null;
+  const config = useInstanceConfig();
+  const latest = useLatestVersion();
+  if (!config?.version || !config.deployInstanceId || !latest || latest === config.version)
+    return null;
   // Flat link row on the sidebar's own background - nav-item shaped, hover tint only.
   return (
     <a
-      href={`https://postey.app/update?instance=${encodeURIComponent(instanceId)}`}
+      href={updateUrl(config)}
       target="_blank"
       rel="noreferrer"
       className="mx-3 mb-1.5 flex items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold text-accent-deep transition hover:bg-card/55"
     >
       <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-      <span className="min-w-0 truncate">Update to v{latest.data}</span>
+      <span className="min-w-0 truncate">Update to v{latest}</span>
       <span className="ml-auto shrink-0 font-medium">→</span>
     </a>
   );
@@ -208,7 +187,6 @@ function InboxNav({
 function RootLayout(): ReactElement {
   const path = useRouterState({ select: s => s.location.pathname });
   const search = useRouterState({ select: s => s.location.search as { addr?: string } });
-  const queryClient = useQueryClient();
   const me = useQuery({
     queryKey: ['me'],
     queryFn: () => api.get<{ email: string }>('/api/me'),
@@ -299,24 +277,7 @@ function RootLayout(): ReactElement {
           ))}
         </nav>
         <UpdatePill />
-        <div className="flex items-center gap-2.5 border-t border-[#ded5c6] px-4 py-3.5">
-          <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full bg-ink-deep text-cream">
-            <UserRound className="h-3.5 w-3.5" />
-          </span>
-          <div className="min-w-0">
-            <p className="truncate text-[11.5px] text-ink-soft">{me.data?.email}</p>
-            <button
-              className="text-[10.5px] font-medium text-ink-soft/70 transition hover:text-ink"
-              onClick={async () => {
-                await api.post('/api/auth/logout');
-                queryClient.clear();
-                window.location.href = '/login';
-              }}
-            >
-              Sign out
-            </button>
-          </div>
-        </div>
+        <AccountMenu email={me.data?.email} />
       </aside>
       <main className="min-w-0 flex-1 px-10 py-9">
         <Outlet />
