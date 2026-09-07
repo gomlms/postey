@@ -15,23 +15,47 @@ const domainName = z
 
 /* ── domains ─────────────────────────────────────────────────────── */
 
+/* The list carries everything the row needs to colour both capability
+ * pills without a per-domain fetch: onboarding readiness (DoH, capped), the
+ * receiving probe state (joined from settings) and the inbox address count.
+ * The send-history count used to live here too; it scanned messages per
+ * domain and only fed a Delete guard the API enforces anyway. */
 app.get('/domains', async c => {
   const rows = await c.env.DB.prepare(
     `SELECT d.*,
-       (SELECT COUNT(*) FROM messages m WHERE m.domain_id = d.id) AS message_count,
        (SELECT COUNT(*) FROM api_keys k WHERE k.domain_id = d.id AND k.revoked_at IS NULL) AS key_count,
-       (SELECT COUNT(*) FROM templates t WHERE t.domain_id = d.id) AS template_count
-     FROM domains d ORDER BY d.created_at`
-  ).all<Record<string, unknown> & { name: string; status: string }>();
+       (SELECT COUNT(*) FROM templates t WHERE t.domain_id = d.id) AS template_count,
+       (SELECT COUNT(*) FROM inbox_addresses a WHERE a.domain_id = d.id) AS address_count,
+       s.value AS probe_json
+     FROM domains d
+     LEFT JOIN settings s ON s.key = 'receiving_probe:' || d.id
+     ORDER BY d.created_at`
+  ).all<Record<string, unknown> & { name: string; status: string; probe_json: string | null }>();
   // Live onboarding readiness for non-active domains (capped; DoH is cheap).
   const pending = rows.results.filter(d => d.status !== 'active').slice(0, 10);
   const readiness = await Promise.all(pending.map(d => sendingDnsReady(d.name)));
   const readyByName = new Map(pending.map((d, i) => [d.name, readiness[i]]));
   return c.json({
-    data: rows.results.map(d => ({
-      ...d,
-      dns_ready: d.status === 'active' ? true : (readyByName.get(d.name) ?? null),
-    })),
+    data: rows.results.map(({ probe_json, ...d }) => {
+      let probe: { status: 'none' | 'pending' | 'verified'; sent_at?: number; received_at?: number } = {
+        status: 'none',
+      };
+      if (probe_json) {
+        try {
+          const st = JSON.parse(probe_json) as { sent_at: number; received_at: number | null };
+          probe = st.received_at
+            ? { status: 'verified', sent_at: st.sent_at, received_at: st.received_at }
+            : { status: 'pending', sent_at: st.sent_at };
+        } catch {
+          /* malformed probe row reads as none */
+        }
+      }
+      return {
+        ...d,
+        dns_ready: d.status === 'active' ? true : (readyByName.get(d.name) ?? null),
+        probe,
+      };
+    }),
   });
 });
 

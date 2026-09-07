@@ -1,14 +1,12 @@
 import { useEffect, useRef, useState, type ReactElement, type FormEvent, type ReactNode } from 'react';
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Info } from 'lucide-react';
-import { api, fmtTime } from '@/lib/api';
-import { ReceivingChecks } from '@/lib/receiving';
+import { ChevronRight } from 'lucide-react';
+import { api, fmtTime, fmtWhen } from '@/lib/api';
+import { type ReceivingStatus } from '@/lib/receiving';
 import {
-  Badge,
   Button,
   ConfirmDialog,
-  Drawer,
   Empty,
   ErrorNote,
   Field,
@@ -31,143 +29,153 @@ interface DomainRow {
   default_from: string | null;
   onboarded_at: number | null;
   created_at: number;
-  message_count: number;
   key_count: number;
   template_count: number;
+  address_count: number;
   /** Live cf-bounce DNS check: true = onboarded in Cloudflare, false = not yet. */
   dns_ready: boolean | null;
+  /** Receiving probe, from the list join - no DNS lookup involved. */
+  probe: { status: 'none' | 'pending' | 'verified'; sent_at?: number; received_at?: number };
 }
 
-function DnsLine({ d }: { d: DomainRow }): ReactElement {
-  const dot = (color: string, label: string): ReactElement => (
-    <span className="mt-1 flex items-center gap-1.5 text-[11px] text-ink-soft">
-      <span className={`h-1.5 w-1.5 rounded-full ${color}`} />
-      {label}
-    </span>
-  );
-  if (d.status === 'archived') return dot('bg-line', 'sending disabled');
-  if (d.status === 'active') return dot('bg-ok', 'DNS ready');
-  if (d.dns_ready === true) return dot('bg-ok', 'DNS ready - activate now');
-  if (d.dns_ready === false) return dot('bg-warn', 'awaiting Cloudflare onboarding');
-  return dot('bg-line', 'checking DNS…');
-}
+const CF_SENDING = 'https://dash.cloudflare.com/?to=/:account/email-service/sending';
+const CF_ROUTING = 'https://dash.cloudflare.com/?to=/:account/:zone/email/routing';
 
-function CheckRow({
-  ok,
-  label,
-  detail,
+/* ── capability pills ──────────────────────────────────────────────
+ * Each domain has two independent capabilities. The pill says whether it
+ * is on, and opens the modal that walks through turning it on. */
+
+type Tone = 'on' | 'ready' | 'off' | 'na';
+
+const PILL_TONE: Record<Tone, { pill: string; dot: string }> = {
+  on: { pill: 'bg-ok-soft text-ok', dot: 'bg-ok' },
+  ready: { pill: 'bg-warn-soft text-warn', dot: 'bg-warn' },
+  off: { pill: 'border border-line-soft bg-paper-deep text-ink-soft', dot: 'bg-line' },
+  na: { pill: 'border border-line-soft text-ink-soft/70', dot: 'bg-line-soft' },
+};
+
+function CapPill({
+  tone,
+  name,
+  state,
+  onClick,
 }: {
-  ok: boolean | null;
-  label: string;
-  detail?: string;
+  tone: Tone;
+  name: string;
+  state: string;
+  onClick: () => void;
+}): ReactElement {
+  const t = PILL_TONE[tone];
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${name}: ${state}. Open setup`}
+      className={`inline-flex items-center gap-1.5 rounded-full py-1 pl-2 pr-2 text-[11.5px] font-semibold transition hover:ring-2 hover:ring-current/30 ${t.pill}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${t.dot}`} />
+      {name}
+      <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.04em] opacity-80">
+        {state}
+      </span>
+      <ChevronRight className="h-3 w-3 opacity-60" />
+    </button>
+  );
+}
+
+const sendingPill = (d: DomainRow): { tone: Tone; state: string } => {
+  if (d.status === 'active') return { tone: 'on', state: 'on' };
+  if (d.status === 'archived') return { tone: 'off', state: 'archived' };
+  if (d.dns_ready === true) return { tone: 'ready', state: 'DNS ready' };
+  if (d.dns_ready === null) return { tone: 'off', state: 'checking' };
+  return { tone: 'off', state: 'off' };
+};
+
+const inboxPill = (d: DomainRow): { tone: Tone; state: string } => {
+  if (d.probe.status === 'verified') return { tone: 'on', state: 'on' };
+  if (d.status !== 'active') return { tone: 'na', state: 'needs sending' };
+  if (d.probe.status === 'pending') return { tone: 'ready', state: 'probe sent' };
+  return { tone: 'off', state: 'off' };
+};
+
+/* ── step list shared by both modals ─────────────────────────────── */
+
+type StepState = 'done' | 'todo' | 'wait';
+
+function Step({
+  n,
+  state,
+  title,
+  hint,
+  right,
+  rightOk,
+  children,
+}: {
+  n: number;
+  state: StepState;
+  title: ReactNode;
+  hint?: ReactNode;
+  right?: ReactNode;
+  rightOk?: boolean;
+  children?: ReactNode;
 }): ReactElement {
   return (
-    <div className="flex items-center gap-2.5 py-1.5 text-[12.5px] text-ink">
+    <li
+      className={`flex items-start gap-2.5 border-b border-[#efe8dc] py-2.5 last:border-b-0 ${
+        state === 'wait' ? 'text-ink-soft/70' : 'text-ink'
+      }`}
+    >
       <span
-        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[9px] font-bold ${
-          ok === null
-            ? 'bg-paper text-ink-soft'
-            : ok
-              ? 'bg-ok-soft text-ok'
-              : 'bg-warn-soft text-warn'
+        className={`mt-px flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full font-mono text-[9.5px] font-bold ${
+          state === 'done'
+            ? 'bg-ok-soft text-ok'
+            : state === 'todo'
+              ? 'bg-warn text-white'
+              : 'bg-paper-deep text-ink-soft'
         }`}
       >
-        {ok === null ? '·' : ok ? '✓' : '!'}
+        {state === 'done' ? '✓' : n}
       </span>
-      {label}
-      <span className="ml-auto font-mono text-[10.5px] text-ink-soft">
-        {detail ?? (ok === null ? 'checking…' : ok ? 'found' : 'not found yet')}
-      </span>
-    </div>
-  );
-}
-
-function DrawerStat({ label, children }: { label: string; children: ReactNode }): ReactElement {
-  return (
-    <div className="min-w-0">
-      <p className="text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-soft">{label}</p>
-      <p className="mt-0.5 break-words text-[13px] font-medium tabular-nums">{children}</p>
-    </div>
-  );
-}
-
-function DomainDrawer({ d, onClose }: { d: DomainRow; onClose: () => void }): ReactElement {
-  const checks = useQuery({
-    queryKey: ['domain-checks', d.id],
-    queryFn: () => api.get<{ spf: boolean; dkim: boolean; mx: boolean }>(`/api/domains/${d.id}/checks`),
-    staleTime: 30_000,
-  });
-  const c = checks.data;
-  return (
-    <Drawer
-      title={d.name}
-      sub={
-        <span className="flex items-center gap-2">
-          <Badge status={d.status} />
-          <DnsLine d={d} />
-        </span>
-      }
-      onClose={onClose}
-    >
-      <div className="space-y-5">
-        <section>
-          <h3 className="mb-1.5 text-[12.5px] font-semibold text-ink">Email Sending onboarding</h3>
-          <div className="divide-y divide-[#efe8dc]">
-            <CheckRow ok={true} label="Registered on this instance" detail={fmtTime(d.created_at)} />
-            <CheckRow ok={c ? c.spf : null} label="cf-bounce TXT (SPF)" />
-            <CheckRow ok={c ? c.dkim : null} label="cf-bounce._domainkey (DKIM)" />
-            <CheckRow ok={c ? c.mx : null} label="cf-bounce MX" />
-          </div>
-          {c && !(c.spf || c.dkim || c.mx) && (
-            <p className="mt-2 rounded-[10px] bg-warn-soft px-3 py-2.5 text-[11.5px] leading-relaxed text-warn">
-              Onboard the domain in the{' '}
-              <a
-                className="font-semibold underline"
-                href="https://dash.cloudflare.com/?to=/:account/email-service/sending"
-                target="_blank"
-                rel="noreferrer"
-              >
-                Cloudflare dashboard
-              </a>{' '}
-              (Email Service → Onboard Domain) - the records appear and lock automatically, then
-              Verify &amp; activate flips it on.
-            </p>
-          )}
-        </section>
-        <section>
-          <h3 className="mb-1.5 text-[12.5px] font-semibold text-ink">Receiving (Inbox)</h3>
-          <ReceivingChecks domainId={d.id} active={d.status === 'active'} />
-        </section>
-        <section>
-          <h3 className="mb-2 text-[12.5px] font-semibold text-ink">Sending</h3>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-            <DrawerStat label="Emails">{d.message_count}</DrawerStat>
-            <DrawerStat label="API keys scoped">{d.key_count}</DrawerStat>
-            <DrawerStat label="Templates scoped">{d.template_count}</DrawerStat>
-            <DrawerStat label="Default from">
-              <span className="font-mono text-[11.5px] font-normal">
-                {d.default_from ?? '-'}
-              </span>
-            </DrawerStat>
-            <DrawerStat label="Added">
-              <span className="text-xs font-normal text-ink-soft">{fmtTime(d.created_at)}</span>
-            </DrawerStat>
-            <DrawerStat label="Onboarded">
-              <span className="text-xs font-normal text-ink-soft">
-                {d.onboarded_at ? fmtTime(d.onboarded_at) : '-'}
-              </span>
-            </DrawerStat>
-          </div>
-        </section>
+      <div className="min-w-0 flex-1">
+        <p className={`text-[13px] ${state === 'todo' ? 'font-semibold' : ''}`}>{title}</p>
+        {hint && <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-soft">{hint}</p>}
+        {children && <div className="mt-2 flex flex-wrap gap-2">{children}</div>}
       </div>
-    </Drawer>
+      {right && (
+        <span
+          className={`mt-0.5 shrink-0 font-mono text-[10.5px] ${rightOk ? 'text-ok' : 'text-ink-soft'}`}
+        >
+          {right}
+        </span>
+      )}
+    </li>
   );
 }
 
-/** Verify & activate (and unarchive, which re-verifies): live DNS checks,
- *  the exact Cloudflare onboarding steps, and the activation itself - with
- *  its loader and errors kept inside this modal. */
-function VerifyActivateModal({
+function StepList({ children }: { children: ReactNode }): ReactElement {
+  return (
+    <ul className="rounded-[12px] border border-line-soft bg-paper px-3.5 py-0.5">{children}</ul>
+  );
+}
+
+function ExternalLink({ href, children }: { href: string; children: ReactNode }): ReactElement {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className="inline-flex items-center gap-1 rounded-[10px] border border-line bg-card px-3 py-1.5 text-[12px] font-medium text-ink transition hover:bg-paper"
+    >
+      {children} ↗
+    </a>
+  );
+}
+
+/* ── Sending modal ─────────────────────────────────────────────────
+ * Onboarding DNS, the exact Cloudflare steps, and the activation itself
+ * (unarchive re-verifies the same way). Also the read-only view of an
+ * active domain's setup. */
+function SendingModal({
   d,
   onClose,
   onActivated,
@@ -178,6 +186,7 @@ function VerifyActivateModal({
   onActivated: () => void;
 }): ReactElement {
   const qc = useQueryClient();
+  const active = d.status === 'active';
   const unarchiving = d.status === 'archived';
   const checks = useQuery({
     queryKey: ['domain-checks', d.id],
@@ -196,90 +205,293 @@ function VerifyActivateModal({
     },
   });
   const c = checks.data;
-  const dnsReady = Boolean(c && c.spf && c.dkim && c.mx);
+  const found = c ? [c.spf, c.dkim, c.mx].filter(Boolean).length : null;
+  const dnsReady = found === 3;
+  const onboarded = active || (found ?? 0) > 0;
+  const doneCount = active ? 3 : (onboarded ? 1 : 0) + (dnsReady ? 1 : 0);
+  const pill = sendingPill(d);
 
   return (
     <Modal
-      title={unarchiving ? `Unarchive ${d.name}` : `Verify & activate ${d.name}`}
+      title={`Sending from ${d.name}`}
       sub={
-        unarchiving
-          ? 'Re-verifies the onboarding DNS, then turns sending back on.'
-          : "Sending turns on once Cloudflare's onboarding records are live."
+        <span className="flex items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-px font-mono text-[9.5px] font-bold uppercase ${PILL_TONE[pill.tone].pill}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${PILL_TONE[pill.tone].dot}`} />
+            {pill.state}
+          </span>
+          {active && d.onboarded_at ? `since ${fmtWhen(d.onboarded_at)}` : `${doneCount} of 3 steps`}
+        </span>
       }
       onClose={onClose}
     >
-      <div className="mt-4 space-y-4">
-        <section>
-          <div className="mb-1 flex items-center justify-between">
-            <h3 className="text-[12.5px] font-semibold text-ink">Onboarding DNS</h3>
-            <button
-              type="button"
-              onClick={() => void qc.invalidateQueries({ queryKey: ['domain-checks', d.id] })}
-              className="rounded-full border border-line px-3 py-1 text-xs font-semibold text-ink-soft transition hover:bg-card hover:text-ink"
-            >
-              {checks.isFetching ? 'Checking…' : 'Re-check'}
-            </button>
-          </div>
-          <div className="divide-y divide-[#efe8dc] rounded-[10px] border border-line-soft bg-paper px-3.5 py-1">
-            <CheckRow ok={c ? c.spf : null} label="cf-bounce TXT (SPF)" />
-            <CheckRow ok={c ? c.dkim : null} label="cf-bounce._domainkey (DKIM)" />
-            <CheckRow ok={c ? c.mx : null} label="cf-bounce MX" />
-          </div>
-        </section>
-
-        {!dnsReady && (
-          <section className="rounded-[10px] bg-warn-soft px-4 py-3.5">
-            <h3 className="text-[12.5px] font-semibold text-warn">
-              Records missing - onboard the domain in Cloudflare first
-            </h3>
-            <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-ink">
-              <li>
-                Open{' '}
-                <a
-                  className="font-semibold text-accent-deep underline"
-                  href="https://dash.cloudflare.com/?to=/:account/email-service/sending"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Email Service → Email Sending
-                </a>{' '}
-                in the Cloudflare dashboard (the account that owns this zone).
-              </li>
-              <li>
-                Click <b>Onboard domain</b> and choose <b className="font-mono">{d.name}</b>.
-              </li>
-              <li>
-                Confirm - Cloudflare creates and locks the three cf-bounce records itself.
-                There is nothing to copy or paste manually.
-              </li>
-              <li>
-                Give DNS a minute or two, hit <b>Re-check</b> above, then verify below.
-              </li>
-            </ol>
-            <p className="mt-2 font-mono text-[10.5px] text-ink-soft">
-              CLI alternative: npx wrangler email sending enable {d.name}
-            </p>
-          </section>
-        )}
+      <div className="mt-4">
+        <StepList>
+          <Step
+            n={1}
+            state={onboarded ? 'done' : 'todo'}
+            title="Onboard the domain in Cloudflare"
+            hint={
+              onboarded ? undefined : (
+                <>
+                  Email Service → Email Sending → <b className="text-ink">Onboard domain</b> →{' '}
+                  {d.name}. Cloudflare writes and locks the three cf-bounce records itself; there is
+                  nothing to paste. CLI: <code className="font-mono">wrangler email sending enable {d.name}</code>
+                </>
+              )
+            }
+            right={onboarded ? (active && d.onboarded_at ? fmtWhen(d.onboarded_at) : 'records found') : undefined}
+            rightOk={onboarded}
+          >
+            {!onboarded && <ExternalLink href={CF_SENDING}>Open Cloudflare</ExternalLink>}
+          </Step>
+          <Step
+            n={2}
+            state={dnsReady || active ? 'done' : onboarded ? 'todo' : 'wait'}
+            title="DNS records found"
+            hint={
+              <>
+                cf-bounce TXT (SPF){c && (c.spf ? ' ✓' : ' ✗')} · cf-bounce._domainkey (DKIM)
+                {c && (c.dkim ? ' ✓' : ' ✗')} · cf-bounce MX{c && (c.mx ? ' ✓' : ' ✗')}
+              </>
+            }
+            right={
+              active && !c
+                ? '3 of 3'
+                : checks.isFetching
+                  ? 'checking…'
+                  : found === null
+                    ? undefined
+                    : `${found} of 3`
+            }
+            rightOk={dnsReady || (active && !c)}
+          />
+          <Step
+            n={3}
+            state={active ? 'done' : dnsReady ? 'todo' : 'wait'}
+            title={unarchiving ? 'Verify & unarchive' : 'Verify & activate'}
+            hint={
+              active ? (
+                <>
+                  Default from:{' '}
+                  <span className="font-mono text-ink">{d.default_from ?? 'not set'}</span>
+                </>
+              ) : (
+                'Turns sending on for the domain.'
+              )
+            }
+            right={active && d.onboarded_at ? fmtWhen(d.onboarded_at) : undefined}
+            rightOk={active}
+          />
+        </StepList>
 
         <ErrorNote error={activate.error} />
 
-        <div className="flex justify-end gap-2 pt-1">
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <span className="text-[11px] leading-relaxed text-ink-soft">
+            {active ? 'To stop sending, archive the domain from the row.' : 'Inbox unlocks once sending is on.'}
+          </span>
+          <span className="flex shrink-0 gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => void qc.invalidateQueries({ queryKey: ['domain-checks', d.id] })}
+              disabled={checks.isFetching}
+            >
+              {checks.isFetching ? 'Checking…' : 'Re-check DNS'}
+            </Button>
+            {!active && (
+              <Button onClick={() => activate.mutate()} disabled={activate.isPending || !dnsReady}>
+                {activate.isPending
+                  ? 'Verifying…'
+                  : unarchiving
+                    ? 'Verify & unarchive'
+                    : 'Verify & activate'}
+              </Button>
+            )}
+          </span>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ── Inbox modal ───────────────────────────────────────────────────
+ * The five things that have to be true for mail to land in the Inbox,
+ * with the live MX check and the probe in place. */
+
+/** A pending probe should land in seconds; after this it reads as a miss. */
+const PROBE_WAIT_MS = 120_000;
+
+function InboxModal({ d, onClose }: { d: DomainRow; onClose: () => void }): ReactElement {
+  const qc = useQueryClient();
+  const active = d.status === 'active';
+  const [started, setStarted] = useState(false);
+  const receiving = useQuery({
+    queryKey: ['receiving', d.id],
+    queryFn: () => api.get<ReceivingStatus>(`/api/inbox/receiving/${d.id}`),
+    refetchInterval: q => {
+      const p = q.state.data?.probe;
+      if (p?.status !== 'pending') return false;
+      return Date.now() - (p.sent_at ?? 0) < PROBE_WAIT_MS ? 4000 : 15_000;
+    },
+    refetchIntervalInBackground: true,
+  });
+  const probe = useMutation({
+    mutationFn: () => api.post(`/api/inbox/receiving/${d.id}/probe`),
+    onSuccess: () => {
+      setStarted(true);
+      void qc.invalidateQueries({ queryKey: ['receiving', d.id] });
+      void qc.invalidateQueries({ queryKey: ['domains'] });
+    },
+  });
+  useEffect(() => {
+    // The row's pill reads probe state from the list; keep it in step.
+    if (receiving.data?.probe.status === 'verified' && d.probe.status !== 'verified') {
+      void qc.invalidateQueries({ queryKey: ['domains'] });
+    }
+  }, [receiving.data?.probe.status, d.probe.status, qc]);
+
+  const r = receiving.data;
+  const p = r?.probe ?? d.probe;
+  const mx = r ? r.dns.mx : null;
+  const verified = p.status === 'verified';
+  const waiting = p.status === 'pending' && Date.now() - (p.sent_at ?? 0) < PROBE_WAIT_MS;
+  const hasAddress = d.address_count > 0;
+  const doneCount = [mx === true, active, verified, verified, hasAddress].filter(Boolean).length;
+  const pill = inboxPill(d);
+
+  const probeHint = verified
+    ? `Delivered ${fmtTime(p.received_at)}.`
+    : waiting
+      ? 'Probe in flight - this usually takes a few seconds.'
+      : p.status === 'pending'
+        ? `Sent ${fmtWhen(p.sent_at)}, not received. Fix step 3, then send again.`
+        : active
+          ? 'One real email the instance sends itself. If it lands, the whole MX → catch-all → worker path is proven.'
+          : 'Needs sending on first - the probe is a real send from this domain.';
+
+  return (
+    <Modal
+      title={`Inbox for ${d.name}`}
+      sub={
+        <span className="flex items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-px font-mono text-[9.5px] font-bold uppercase ${PILL_TONE[pill.tone].pill}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${PILL_TONE[pill.tone].dot}`} />
+            {pill.state}
+          </span>
+          {verified && hasAddress
+            ? `probe verified ${fmtWhen(p.received_at)} · ${d.address_count} address${d.address_count === 1 ? '' : 'es'}`
+            : `${doneCount} of 5 steps`}
+        </span>
+      }
+      onClose={onClose}
+    >
+      <div className="mt-4">
+        <StepList>
+          <Step
+            n={1}
+            state={mx === true ? 'done' : 'todo'}
+            title="Enable Email Routing"
+            hint={
+              mx === true
+                ? undefined
+                : `For the Cloudflare zone that holds ${d.name}. Cloudflare adds the MX records. You can do this before sending is on.`
+            }
+            right={mx === null ? 'checking…' : mx ? 'MX found' : 'MX not found'}
+            rightOk={mx === true}
+          >
+            {mx !== true && <ExternalLink href={CF_ROUTING}>Open Email Routing</ExternalLink>}
+          </Step>
+          <Step
+            n={2}
+            state={active ? 'done' : 'wait'}
+            title="Sending is on"
+            hint={active ? undefined : 'Turn on sending first; the probe in step 4 is a real send from this domain.'}
+            right={active && d.onboarded_at ? fmtWhen(d.onboarded_at) : undefined}
+            rightOk={active}
+          />
+          <Step
+            n={3}
+            state={verified ? 'done' : active && mx ? 'todo' : 'wait'}
+            title="Catch-all → Send to a Worker"
+            hint={
+              verified ? undefined : (
+                <>
+                  Email Routing → Routing rules → catch-all action →{' '}
+                  <b className="text-ink">Send to a Worker</b> → the <code className="font-mono">…-inbound</code>{' '}
+                  worker. Postey can't read this setting; the probe proves it.
+                </>
+              )
+            }
+            right={verified ? 'proven by probe' : undefined}
+            rightOk={verified}
+          >
+            {!verified && active && <ExternalLink href={CF_ROUTING}>Open Email Routing</ExternalLink>}
+          </Step>
+          <Step
+            n={4}
+            state={verified ? 'done' : active && mx ? 'todo' : 'wait'}
+            title="Probe delivered to the worker"
+            hint={probeHint}
+            right={verified ? fmtWhen(p.received_at) : waiting ? 'waiting' : undefined}
+            rightOk={verified}
+          >
+            {active && (
+              <Button variant="ghost" onClick={() => probe.mutate()} disabled={probe.isPending || waiting}>
+                {probe.isPending
+                  ? 'Sending…'
+                  : waiting
+                    ? 'Waiting for probe…'
+                    : verified
+                      ? 'Re-verify'
+                      : p.status === 'pending' || started
+                        ? 'Send probe again'
+                        : 'Send test probe'}
+              </Button>
+            )}
+          </Step>
+          <Step
+            n={5}
+            state={hasAddress ? 'done' : verified ? 'todo' : 'wait'}
+            title="Create an address"
+            hint={
+              hasAddress
+                ? undefined
+                : 'Unknown addresses keep bouncing, so the catch-all never becomes a spam trap.'
+            }
+            right={hasAddress ? `${d.address_count}` : undefined}
+            rightOk={hasAddress}
+          >
+            {!hasAddress && verified && (
+              <Link
+                to="/inbox"
+                search={{ new: true }}
+                className="inline-flex items-center rounded-[10px] bg-accent px-3 py-1.5 text-[12px] font-semibold text-white transition hover:bg-accent-deep"
+              >
+                Create an address
+              </Link>
+            )}
+          </Step>
+        </StepList>
+        <ErrorNote error={probe.error} />
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <span className="text-[11px] text-ink-soft">
+            {receiving.isFetching ? 'Checking DNS…' : 'Checks re-run every time this opens.'}
+          </span>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={() => activate.mutate()} disabled={activate.isPending}>
-            {activate.isPending
-              ? 'Verifying…'
-              : unarchiving
-                ? 'Verify & unarchive'
-                : 'Verify & activate'}
+            Close
           </Button>
         </div>
       </div>
     </Modal>
   );
 }
+
+/* ── page ──────────────────────────────────────────────────────────── */
 
 function DomainsPage(): ReactElement {
   const qc = useQueryClient();
@@ -294,8 +506,8 @@ function DomainsPage(): ReactElement {
   const [filter, setFilter] = useState<'current' | 'archived' | 'all'>('current');
   const [deleting, setDeleting] = useState<DomainRow | null>(null);
   const [archiving, setArchiving] = useState<DomainRow | null>(null);
-  const [inspecting, setInspecting] = useState<DomainRow | null>(null);
-  const [verifying, setVerifying] = useState<DomainRow | null>(null);
+  const [sendingFor, setSendingFor] = useState<string | null>(null);
+  const [inboxFor, setInboxFor] = useState<string | null>(null);
 
   /* After an action moves a domain between pills, follow it there and flash
    * its row so the eye lands on it. */
@@ -359,6 +571,11 @@ function DomainsPage(): ReactElement {
   const pendingCount = current.filter(d => d.status === 'pending').length;
   const busyId =
     (archive.isPending && archive.variables) || (remove.isPending && remove.variables) || null;
+  // Modals read the live row so a refetch (activation, probe) updates them in place.
+  const sendingRow = all.find(d => d.id === sendingFor) ?? null;
+  const inboxRow = all.find(d => d.id === inboxFor) ?? null;
+
+  const HEAD = ['Domain', 'Capabilities', 'Added', ''];
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -377,7 +594,7 @@ function DomainsPage(): ReactElement {
           </Button>
         }
       />
-      <ErrorNote error={archive.error ?? remove.error} />
+      <ErrorNote error={archive.error ?? (deleting ? null : remove.error)} />
 
       <div className="flex flex-wrap items-center gap-1.5">
         <FilterChip
@@ -403,7 +620,7 @@ function DomainsPage(): ReactElement {
       </div>
 
       {domains.isLoading ? (
-        <Table head={['Domain', 'Status', 'Emails', 'Added', '']}>
+        <Table head={HEAD}>
           {[0, 1, 2].map(i => (
             <tr key={i} aria-hidden>
               <td className="px-4 py-3.5">
@@ -411,83 +628,81 @@ function DomainsPage(): ReactElement {
                 <Skeleton className="mt-2 h-2.5 w-28" />
               </td>
               <td className="px-4 py-3.5">
-                <Skeleton className="h-4 w-16 rounded-full" />
-                <Skeleton className="mt-2 h-2.5 w-20" />
+                <span className="flex gap-1.5">
+                  <Skeleton className="h-6 w-24 rounded-full" />
+                  <Skeleton className="h-6 w-20 rounded-full" />
+                </span>
               </td>
               <td className="px-4 py-3.5">
-                <Skeleton className="h-3 w-8" />
+                <Skeleton className="h-2.5 w-16" />
               </td>
               <td className="px-4 py-3.5">
-                <Skeleton className="h-2.5 w-28" />
-              </td>
-              <td className="px-4 py-3.5">
-                <Skeleton className="ml-auto h-8 w-40 rounded-[10px]" />
+                <Skeleton className="ml-auto h-8 w-32 rounded-[10px]" />
               </td>
             </tr>
           ))}
         </Table>
       ) : visible.length ? (
-        <Table head={['Domain', 'Status', 'Emails', 'Added', '']}>
-          {visible.map(d => (
-            <tr
-              key={d.id}
-              aria-busy={busyId === d.id}
-              className={`transition-[background-color,opacity] duration-700 ${
-                d.status === 'archived' ? 'opacity-70' : ''
-              } ${busyId === d.id ? 'opacity-45' : ''} ${spotlight === d.id ? 'bg-accent-soft' : ''}`}
-            >
-              <td className="px-4 py-3">
-                <p className="text-[13px] font-semibold">{d.name}</p>
-                <p className="mt-0.5 font-mono text-[10.5px] text-ink-soft">
-                  {d.default_from ?? 'no default from'}
-                </p>
-              </td>
-              <td className="px-4 py-3">
-                <Badge status={d.status} />
-                <DnsLine d={d} />
-              </td>
-              <td className="px-4 py-3 font-mono text-xs tabular-nums">{d.message_count}</td>
-              <td className="px-4 py-3 text-xs text-ink-soft">{fmtTime(d.created_at)}</td>
-              <td className="px-4 py-3 text-right">
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setInspecting(d)}
-                    aria-label={`Details for ${d.name}`}
-                    className="rounded-lg p-1.5 text-ink-soft transition hover:bg-paper hover:text-ink"
-                  >
-                    <Info className="h-4 w-4" />
-                  </button>
-                  {(d.status === 'pending' || d.status === 'archived') && (
-                    <Button variant="ghost" onClick={() => setVerifying(d)}>
-                      {d.status === 'archived' ? 'Unarchive' : 'Verify & activate'}
-                    </Button>
-                  )}
-                  {d.status === 'active' && (
-                    <Button variant="ghost" onClick={() => setArchiving(d)}>
-                      Archive
-                    </Button>
-                  )}
-                  {d.message_count === 0 ? (
-                    <Button variant="danger" onClick={() => setDeleting(d)}>
-                      Delete
-                    </Button>
-                  ) : (
-                    d.status === 'archived' && (
-                      <span className="self-center text-[10px] text-ink-soft">
-                        history retained
-                      </span>
-                    )
-                  )}
-                </div>
-                {d.message_count > 0 && d.status !== 'archived' && (
-                  <p className="mt-1 text-[10px] text-ink-soft">
-                    has send history - archive to stop sending
+        <Table head={HEAD}>
+          {visible.map(d => {
+            const s = sendingPill(d);
+            const i = inboxPill(d);
+            return (
+              <tr
+                key={d.id}
+                aria-busy={busyId === d.id}
+                className={`transition-[background-color,opacity] duration-700 ${
+                  d.status === 'archived' ? 'opacity-70' : ''
+                } ${busyId === d.id ? 'opacity-45' : ''} ${spotlight === d.id ? 'bg-accent-soft' : ''}`}
+              >
+                <td className="px-4 py-3">
+                  <p className="text-[13px] font-semibold">{d.name}</p>
+                  <p className="mt-0.5 font-mono text-[10.5px] text-ink-soft">
+                    {d.default_from ?? 'no default from'}
                   </p>
-                )}
-              </td>
-            </tr>
-          ))}
+                </td>
+                <td className="px-4 py-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    <CapPill tone={s.tone} name="Sending" state={s.state} onClick={() => setSendingFor(d.id)} />
+                    <CapPill tone={i.tone} name="Inbox" state={i.state} onClick={() => setInboxFor(d.id)} />
+                  </div>
+                </td>
+                <td className="px-4 py-3 text-xs text-ink-soft" title={fmtTime(d.created_at)}>
+                  {fmtWhen(d.created_at)}
+                </td>
+                <td className="px-4 py-3 text-right">
+                  <div className="flex items-center justify-end gap-2">
+                    {d.status === 'pending' && (
+                      <Button variant="ghost" onClick={() => setSendingFor(d.id)}>
+                        Verify & activate
+                      </Button>
+                    )}
+                    {d.status === 'archived' && (
+                      <Button variant="ghost" onClick={() => setSendingFor(d.id)}>
+                        Unarchive
+                      </Button>
+                    )}
+                    {d.status === 'active' && (
+                      <Button variant="ghost" onClick={() => setArchiving(d)}>
+                        Archive
+                      </Button>
+                    )}
+                    {d.status !== 'active' && (
+                      <Button
+                        variant="danger"
+                        onClick={() => {
+                          remove.reset();
+                          setDeleting(d);
+                        }}
+                      >
+                        Delete
+                      </Button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
         </Table>
       ) : (
         <Empty>
@@ -519,14 +734,14 @@ function DomainsPage(): ReactElement {
               Next, onboard it to Email Sending in the{' '}
               <a
                 className="font-medium text-accent hover:underline"
-                href="https://dash.cloudflare.com/?to=/:account/email-service/sending"
+                href={CF_SENDING}
                 target="_blank"
                 rel="noreferrer"
               >
                 Cloudflare dashboard
               </a>{' '}
-              (Email Service &rarr; Onboard Domain), then use <b>Verify &amp; activate</b> from the
-              table - the DNS check runs automatically.
+              (Email Service &rarr; Onboard Domain), then open its <b>Sending</b> pill here - the
+              DNS check runs automatically.
             </p>
             <ErrorNote error={add.error} />
             <div className="flex justify-end gap-2 pt-1">
@@ -553,9 +768,10 @@ function DomainsPage(): ReactElement {
         >
           <p className="text-[12.5px] leading-relaxed text-ink-soft">
             The domain is unregistered from this instance and sending from{' '}
-            <code className="font-mono">@{deleting.name}</code> stops immediately.
+            <code className="font-mono">@{deleting.name}</code> stops immediately. A domain with
+            send history can't be deleted - archive it instead.
           </p>
-          {(deleting.key_count > 0 || deleting.template_count > 0) && (
+          {(deleting.key_count > 0 || deleting.template_count > 0 || deleting.address_count > 0) && (
             <ul className="mt-3 space-y-1 rounded-[10px] bg-bad-soft px-3.5 py-3 text-xs leading-relaxed text-[#7a1f16]">
               {deleting.key_count > 0 && (
                 <li>
@@ -569,6 +785,12 @@ function DomainsPage(): ReactElement {
                   {deleting.template_count > 1 ? 's' : ''} become shared
                 </li>
               )}
+              {deleting.address_count > 0 && (
+                <li>
+                  • {deleting.address_count} inbox address{deleting.address_count > 1 ? 'es' : ''}{' '}
+                  stop receiving
+                </li>
+              )}
               <li>• Suppressions scoped to this domain are removed</li>
             </ul>
           )}
@@ -576,18 +798,19 @@ function DomainsPage(): ReactElement {
             Cloudflare's Email Sending onboarding and DNS records stay untouched - re-adding the
             domain later picks them right back up.
           </p>
+          <ErrorNote error={remove.error} />
         </ConfirmDialog>
       )}
 
-      {inspecting && <DomainDrawer d={inspecting} onClose={() => setInspecting(null)} />}
-
-      {verifying && (
-        <VerifyActivateModal
-          d={verifying}
-          onClose={() => setVerifying(null)}
-          onActivated={() => follow(verifying.id, 'active')}
+      {sendingRow && (
+        <SendingModal
+          d={sendingRow}
+          onClose={() => setSendingFor(null)}
+          onActivated={() => follow(sendingRow.id, 'active')}
         />
       )}
+
+      {inboxRow && <InboxModal d={inboxRow} onClose={() => setInboxFor(null)} />}
 
       {archiving && (
         <ConfirmDialog
