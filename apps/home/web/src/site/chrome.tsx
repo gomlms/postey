@@ -23,7 +23,7 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
           </Link>
           <nav className="ml-5 hidden items-center gap-1 text-[15px] font-medium text-ink-soft md:flex">
             <a href="/#send" className="rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink">
-              Send
+              Sending
             </a>
             <a href="/#inbox" className="rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink">
               Inbox

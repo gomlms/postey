@@ -176,10 +176,11 @@ function Landing(): ReactElement {
             The email platform you actually own.
           </h1>
           <p className="mx-auto mt-7 max-w-xl text-lg leading-relaxed text-ink-soft">
-            Postey installs two products into your own Cloudflare account: a
-            Resend-compatible transactional email API, and an Inbox that threads replies back
-            to the sends they answer - readable by you in the dashboard and by your agents
-            over MCP. No middleman, no per-email markup, no data leaving your infrastructure.
+            Postey installs one email platform into your own Cloudflare account. Every domain
+            you add can do two things: send, through a Resend-compatible API, and receive, into
+            an Inbox that threads replies back to the sends they answer - readable by you in the
+            dashboard and by your agents over MCP. No middleman, no per-email markup, no data
+            leaving your infrastructure.
           </p>
           <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
             <a
@@ -211,7 +212,7 @@ function Landing(): ReactElement {
             <SectionTitle
               align="left"
               chapter="01"
-              kicker="Send"
+              kicker="Sending"
               title="Transactional email, from your own domain."
               body="Receipts, magic links, alerts - sent by Workers you control, on infrastructure you own. The API is Resend-compatible, so migrating is changing the base URL and the key; your SDK stays."
             />
@@ -324,9 +325,9 @@ function Landing(): ReactElement {
             <SectionTitle
               align="left"
               chapter="03"
-              kicker="Receive"
+              kicker="Inbox"
               title="Replies come back. Threaded."
-              body="Point your zone's catch-all at the inbound worker - a deliberate two-click step; Postey never touches your routing - and support@ becomes real. Replies render mail-client-clean, attachments and all, threaded to the send they answer. A self-probe verifies the whole path actually works."
+              body="Point your zone's catch-all at the inbound worker - a deliberate two-click step; Postey never touches your routing - and support@ becomes real. Replies render mail-client-clean, attachments and all, threaded to the send they answer. Each domain's Inbox pill walks the setup and a self-probe verifies the whole path actually works."
             />
             <Chips items={['threading', 'attachments', 'reply webhook', 'verified setup']} />
           </div>

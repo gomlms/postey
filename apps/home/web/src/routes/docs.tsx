@@ -258,7 +258,9 @@ function verifyPostey(rawBody, signatureHeader) {
             The dashboard verifies the path honestly: a DNS check confirms Email Routing is
             enabled, and a <strong>self-probe</strong> - the instance emails itself through the
             real MX → catch-all → worker pipeline - proves delivery reaches the inbound worker.
-            Both checks live on the Inbox setup card and each domain's detail page.
+            Every domain on the Domains page carries two pills, <strong>Sending</strong> and{' '}
+            <strong>Inbox</strong>; each opens the steps to turn that capability on, with these
+            checks running live inside.
           </P>
           <P>
             Stored mail is parsed with postal-mime, threaded to the send it answers via{' '}
