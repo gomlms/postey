@@ -17,7 +17,8 @@
  * A GitHub Release is created from the same notes (best-effort; a failure
  * there never blocks the release). GITHUB_RELEASE=0 skips it.
  *
- * The version commit + tag happen only after a successful upload.
+ * The version commit + tag happen only after a successful upload, and are
+ * pushed (main + tag) before the GitHub Release is created.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -114,10 +115,18 @@ if (tagged.status !== 0) {
   run('git', ['tag', `v${version}`]);
 }
 // Mirror the notes to GitHub Releases. Off only on request; failures only
-// warn because the release is already published to R2 by now.
+// warn because the release is already published to R2 by now. gh refuses a
+// tag that exists locally but not on the remote, so push first.
 if (process.env.GITHUB_RELEASE !== '0') {
-  const entry = parseChangelog(readChangelog()).entries.find((e) => e.version === version);
-  if (entry) createGithubRelease(entry, { latest: true });
+  const pushed = spawnSync('git', ['push', 'origin', 'main', `v${version}`], {
+    cwd: ROOT,
+    stdio: 'inherit',
+  });
+  if (pushed.status !== 0) console.warn('! push failed - GitHub release skipped');
+  else {
+    const entry = parseChangelog(readChangelog()).entries.find((e) => e.version === version);
+    if (entry) createGithubRelease(entry, { latest: true });
+  }
 }
 
 console.log(`\n✓ Postey ${version} released (tagged v${version})`);
