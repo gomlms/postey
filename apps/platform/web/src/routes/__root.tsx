@@ -165,16 +165,23 @@ function InboxNav({
           <Skeleton className="h-3 w-24" />
         </div>
       )}
+      {/* Addresses nest under "All mail": the domain label and the rows are
+          indented to the text column of the item above them. */}
       {[...byDomain.entries()].map(([domainName, rows]) => (
         <div key={domainName}>
-          <div className="truncate px-2.5 pb-1 pt-2.5 font-mono text-[10px] font-semibold tracking-tight text-ink-soft/70">
+          <div className="truncate pb-1 pl-[26px] pr-2.5 pt-2.5 font-mono text-[10px] font-semibold tracking-tight text-ink-soft/70">
             {domainName}
           </div>
           <div className="space-y-0.5">
             {rows.map(a => {
               const rowActive = active && addr === a.id;
               return (
-                <Link key={a.id} to="/inbox" search={{ addr: a.id }} className={navLink(rowActive)}>
+                <Link
+                  key={a.id}
+                  to="/inbox"
+                  search={{ addr: a.id }}
+                  className={`${navLink(rowActive)} !pl-9`}
+                >
                   <span className="truncate font-mono text-[12px]">{a.local_part}@</span>
                   {unreadBadge(Number(a.unread_count || 0))}
                 </Link>
@@ -183,7 +190,7 @@ function InboxNav({
           </div>
         </div>
       ))}
-      <div className="pt-2">
+      <div className="pl-[26px] pt-2">
         <Link
           to="/inbox"
           search={{ new: true }}
