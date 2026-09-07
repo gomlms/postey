@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.46 - 2026-09-07
+
 ### Added
 
 - Account menu in the sidebar footer: check for updates against postey.app without leaving the dashboard, open the release notes, destroy the instance (a briefing of exactly what gets deleted, then the postey.app destroy wizard opens with the instance pre-filled), and sign out.
