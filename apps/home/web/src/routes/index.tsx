@@ -47,7 +47,7 @@ const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'Is anything manual during install?',
-    a: 'One step: Cloudflare has no public API yet for onboarding a domain to Email Sending, so the wizard deep-links you to the dashboard for two clicks (Onboard Domain → Done). It detects completion automatically by watching your DNS, then verifies the deployment end to end.',
+    a: 'Nothing during install. Onboarding a domain to Email Sending is a two-click step in Cloudflare - there is no public API for it yet - that you do when you are ready, from the Sending pill on the Domains page: it deep-links you to the dashboard (Onboard Domain → Done), watches your DNS for the records Cloudflare creates, and activates the domain once they are there.',
   },
   {
     q: 'How many emails can I send per day?',
@@ -410,13 +410,13 @@ function Landing(): ReactElement {
               },
               {
                 n: '02',
-                title: 'Provision & onboard',
-                body: 'Workers, D1, and R2 deploy automatically. One deep-linked click onboards your domain - SPF, DKIM, and DMARC records are created and locked for you.',
+                title: 'Provision',
+                body: 'Workers, D1, R2, and the delivery-events queue deploy automatically, and your sending domain is registered. The wizard verifies the deployment end to end and hands you your dashboard.',
               },
               {
                 n: '03',
-                title: 'Send',
-                body: 'The wizard watches your DNS go live, verifies the deployment end to end, and hands you your dashboard.',
+                title: 'Turn on the domain, send',
+                body: 'On the Domains page, the Sending pill walks the two-click Cloudflare onboarding and activates the domain; the Inbox pill turns on receiving. Then create a key and send.',
               },
             ].map((s, i, all) => (
               <div key={s.n} className="relative grid grid-cols-[46px_1fr] gap-5 pb-9 last:pb-0">

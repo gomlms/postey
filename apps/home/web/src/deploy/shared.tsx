@@ -92,7 +92,6 @@ export const PROVISION_PLAN: { stepId: string; label: string }[] = [
   { stepId: 'send-worker', label: 'Deploy send worker' },
   { stepId: 'event-subscription', label: 'Subscribe to delivery events' },
   { stepId: 'inbound-worker', label: 'Deploy inbound worker' },
-  { stepId: 'onboard', label: 'Onboard your domain to Email Sending' },
   { stepId: 'assets', label: 'Upload dashboard assets' },
   { stepId: 'api-worker', label: 'Deploy dashboard worker' },
   { stepId: 'smoke', label: 'Verify the deployment' },

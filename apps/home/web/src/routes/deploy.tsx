@@ -258,7 +258,6 @@ function DeployWizard(): ReactElement {
     }
   };
 
-  const onboardWaiting = steps.filter(s => s.stepId === 'onboard').at(-1)?.status === 'retry';
   const resumeUrl = sessionId ? `${window.location.origin}/deploy?instance=${sessionId}` : '';
 
   const rail = (
@@ -320,8 +319,8 @@ function DeployWizard(): ReactElement {
               },
               {
                 icon: MailCheck,
-                title: 'One two-click step on Cloudflare',
-                desc: 'Email Sending onboarding has no public API yet, so the wizard deep-links you to the dashboard and detects completion automatically.',
+                title: 'Domains turn on from the dashboard',
+                desc: 'The wizard registers your sending domain. Turning it on for sending and for receiving is two guided steps on the Domains page - nothing blocks the deploy.',
               },
               {
                 icon: ShieldCheck,
@@ -472,30 +471,6 @@ function DeployWizard(): ReactElement {
                   </PrimaryButton>
                 </div>
               </>
-            ) : onboardWaiting ? (
-              <>
-                <p className="flex items-center gap-2 text-[14px] font-semibold text-accent-deep">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-accent motion-reduce:animate-none" />
-                  Your turn: one manual step (two clicks)
-                </p>
-                <p className="mt-2.5 text-[12.5px] leading-relaxed text-ink-soft">
-                  Open the dashboard, select <strong className="text-ink">Onboard Domain</strong>,
-                  pick <strong className="text-ink">{sendingHost}</strong>, and select{' '}
-                  <strong className="text-ink">Done</strong>. DNS records are created automatically
-                  and detection here is automatic too - just come back to this tab.
-                </p>
-                <a
-                  href="https://dash.cloudflare.com/?to=/:account/email-service/sending"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-4 inline-block rounded-full bg-accent px-5 py-2.5 text-[13px] font-semibold text-white transition hover:bg-accent-deep"
-                >
-                  Open Email Sending in the dashboard →
-                </a>
-                <p className="mt-4 text-[11.5px] text-ink-soft">
-                  {elapsed}s elapsed · waiting for the onboarding to appear.
-                </p>
-              </>
             ) : (
               <>
                 <Loader2 className="h-9 w-9 animate-spin text-accent" />
@@ -567,6 +542,13 @@ function DeployWizard(): ReactElement {
               <li>
                 Open the dashboard{result.claimCode ? ' via the claim link above' : ''} and create
                 your operator account.
+              </li>
+              <li>
+                Go to <strong className="text-ink">Domains</strong> and open the{' '}
+                <strong className="text-ink">Sending</strong> pill on{' '}
+                <code className="font-mono text-[12px] text-ink">{sendingHost}</code> - it walks
+                Cloudflare's two-click Email Sending onboarding and activates the domain. The{' '}
+                <strong className="text-ink">Inbox</strong> pill turns on receiving the same way.
               </li>
               <li>Create an API key and send a test email to a verified address - it's free.</li>
               <li>

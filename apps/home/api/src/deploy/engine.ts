@@ -8,10 +8,10 @@
  * Postey-specific legs beyond the Traks engine:
  *  - a Queue (delivery events) with the send worker attached as consumer,
  *  - the send_email binding on the send worker,
- *  - Email Sending domain onboarding: best-effort enable calls, then DNS
- *    polling for the locked cf-bounce records (there is no stable public
- *    onboarding API while the product is in beta - the wizard deep-links the
- *    dashboard and this step detects completion either way).
+ *  - the sending domain is registered (pending) but NOT onboarded here:
+ *    Email Sending onboarding is a guided step behind the Sending pill on
+ *    the dashboard's Domains page, so a deploy never blocks on a manual
+ *    Cloudflare step.
  */
 
 const API = 'https://api.cloudflare.com/client/v4';
@@ -442,74 +442,6 @@ async function uploadAssets(ctx: EngineCtx, cf: Cf, apiWorkerName: string): Prom
   });
 }
 
-/**
- * Email Sending domain onboarding. There is no stable, documented public API
- * for this while the product is in beta, so:
- *   1. best-effort attempts against the endpoints wrangler-era tooling uses
- *      (each tolerated - a 404/403 just means "not available"), then
- *   2. poll the zone's DNS for the cf-bounce records the dashboard onboarding
- *      creates and locks. Present = onboarded, however it happened.
- * The wizard shows the dashboard deep link while this step is polling.
- */
-async function onboardSendingDomain(ctx: EngineCtx, cf: Cf, d1Id: string): Promise<void> {
-  const { zoneId, hostname } = ctx.sendingDomain;
-  const stepId = 'onboard';
-  const label = `Onboard ${hostname} to Email Sending`;
-  await step(ctx, stepId, label, async () => {
-    const recordsPresent = async (): Promise<boolean> => {
-      const spf = await cf(
-        'GET',
-        `/zones/${zoneId}/dns_records?type=TXT&name=cf-bounce.${hostname}`
-      ).catch(() => []);
-      const dkim = await cf(
-        'GET',
-        `/zones/${zoneId}/dns_records?type=TXT&name=cf-bounce._domainkey.${hostname}`
-      ).catch(() => []);
-      const has = (r: unknown): boolean => Array.isArray(r) && r.length > 0;
-      return has(spf) || has(dkim);
-    };
-
-    if (!(await recordsPresent())) {
-      // Best-effort programmatic enable - shapes may change while in beta.
-      await cf('POST', `/zones/${zoneId}/email/sending/enable`, { name: hostname }).catch(
-        () => undefined
-      );
-      await cf('POST', `/accounts/${ctx.accountId}/email/sending/domains`, {
-        domain: hostname,
-        zone_id: zoneId,
-      }).catch(() => undefined);
-    }
-
-    const deepLink = 'https://dash.cloudflare.com/?to=/:account/email-service/sending';
-    const attempts = 60; // ~10 minutes
-    for (let i = 0; i < attempts; i++) {
-      if (await recordsPresent()) {
-        await d1Query(
-          ctx,
-          cf,
-          d1Id,
-          `UPDATE domains SET status = 'active', onboarded_at = ${Date.now()} WHERE name = '${hostname.replaceAll("'", "''")}';`
-        );
-        return;
-      }
-      await ctx.emit({
-        stepId,
-        label,
-        status: 'retry',
-        detail:
-          `Waiting for Email Sending DNS records on ${hostname}. If onboarding has not started, open ${deepLink} → Onboard Domain (two clicks) - detection is automatic. Attempt ${i + 1}/${attempts}`.slice(
-            0,
-            MAX_DETAIL
-          ),
-      });
-      await sleep(10_000);
-    }
-    throw new Error(
-      `Email Sending records for ${hostname} did not appear. Onboard the domain in the Cloudflare dashboard (Email Service → Email Sending → Onboard Domain) and retry - the deploy resumes here.`
-    );
-  });
-}
-
 async function ensureSecrets(
   ctx: EngineCtx,
   cf: Cf,
@@ -594,8 +526,6 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
       ],
     });
   });
-
-  await onboardSendingDomain(ctx, cf, d1Id);
 
   const assetsJwt = await uploadAssets(ctx, cf, N.apiWorker);
 
