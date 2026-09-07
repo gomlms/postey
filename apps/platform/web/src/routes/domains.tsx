@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactElement, type FormEvent, type ReactNode } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Info } from 'lucide-react';
@@ -16,6 +16,7 @@ import {
   Input,
   Modal,
   PageHeader,
+  Skeleton,
   Table,
 } from '@/lib/ui';
 
@@ -166,7 +167,16 @@ function DomainDrawer({ d, onClose }: { d: DomainRow; onClose: () => void }): Re
 /** Verify & activate (and unarchive, which re-verifies): live DNS checks,
  *  the exact Cloudflare onboarding steps, and the activation itself - with
  *  its loader and errors kept inside this modal. */
-function VerifyActivateModal({ d, onClose }: { d: DomainRow; onClose: () => void }): ReactElement {
+function VerifyActivateModal({
+  d,
+  onClose,
+  onActivated,
+}: {
+  d: DomainRow;
+  onClose: () => void;
+  /** Fires after the table has refetched with the domain active. */
+  onActivated: () => void;
+}): ReactElement {
   const qc = useQueryClient();
   const unarchiving = d.status === 'archived';
   const checks = useQuery({
@@ -176,10 +186,13 @@ function VerifyActivateModal({ d, onClose }: { d: DomainRow; onClose: () => void
     staleTime: 10_000,
   });
   const activate = useMutation({
-    mutationFn: () => api.post(`/api/domains/${d.id}/activate`),
+    mutationFn: async () => {
+      await api.post(`/api/domains/${d.id}/activate`);
+      await qc.invalidateQueries({ queryKey: ['domains'] });
+    },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['domains'] });
       onClose();
+      onActivated();
     },
   });
   const c = checks.data;
@@ -276,34 +289,62 @@ function DomainsPage(): ReactElement {
   });
   const [name, setName] = useState('');
   const [adding, setAdding] = useState(false);
-  const [filter, setFilter] = useState<'active' | 'pending' | 'archived' | 'all'>('active');
+  /* Active and pending share one pill: a freshly added domain is pending,
+   * and splitting them made it look like it vanished after "Add". */
+  const [filter, setFilter] = useState<'current' | 'archived' | 'all'>('current');
   const [deleting, setDeleting] = useState<DomainRow | null>(null);
   const [archiving, setArchiving] = useState<DomainRow | null>(null);
   const [inspecting, setInspecting] = useState<DomainRow | null>(null);
   const [verifying, setVerifying] = useState<DomainRow | null>(null);
 
-  const refresh = (): void => void qc.invalidateQueries({ queryKey: ['domains'] });
+  /* After an action moves a domain between pills, follow it there and flash
+   * its row so the eye lands on it. */
+  const [spotlight, setSpotlight] = useState<string | null>(null);
+  const spotlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const follow = (id: string, status: string): void => {
+    setFilter(status === 'archived' ? 'archived' : 'current');
+    if (spotlightTimer.current) clearTimeout(spotlightTimer.current);
+    setSpotlight(id);
+    spotlightTimer.current = setTimeout(() => setSpotlight(null), 3000);
+  };
+  useEffect(() => () => {
+    if (spotlightTimer.current) clearTimeout(spotlightTimer.current);
+  }, []);
+
+  // Mutations stay pending until the table has refetched, so buttons and
+  // rows keep their busy state right up to the moment the list changes.
+  const refresh = (): Promise<void> => qc.invalidateQueries({ queryKey: ['domains'] });
   const add = useMutation({
-    mutationFn: () => api.post('/api/domains', { name }),
-    onSuccess: () => {
+    mutationFn: async () => {
+      const created = await api.post<{ id: string; name: string; status: string }>('/api/domains', {
+        name,
+      });
+      await refresh();
+      return created;
+    },
+    onSuccess: created => {
       setName('');
       setAdding(false);
-      refresh();
+      follow(created.id, created.status);
     },
   });
   const archive = useMutation({
-    mutationFn: (id: string) => api.post(`/api/domains/${id}/archive`),
-    onSuccess: () => {
+    mutationFn: async (id: string) => {
+      await api.post(`/api/domains/${id}/archive`);
+      await refresh();
+      return id;
+    },
+    onSuccess: id => {
       setArchiving(null);
-      refresh();
+      follow(id, 'archived');
     },
   });
   const remove = useMutation({
-    mutationFn: (id: string) => api.delete(`/api/domains/${id}`),
-    onSuccess: () => {
-      setDeleting(null);
-      refresh();
+    mutationFn: async (id: string) => {
+      await api.delete(`/api/domains/${id}`);
+      await refresh();
     },
+    onSuccess: () => setDeleting(null),
   });
 
   const submit = (e: FormEvent): void => {
@@ -311,8 +352,13 @@ function DomainsPage(): ReactElement {
     if (name) add.mutate();
   };
 
-  const visible =
-    filter === 'all' ? (domains.data ?? []) : (domains.data ?? []).filter(d => d.status === filter);
+  const all = domains.data ?? [];
+  const current = all.filter(d => d.status === 'active' || d.status === 'pending');
+  const archived = all.filter(d => d.status === 'archived');
+  const visible = filter === 'all' ? all : filter === 'archived' ? archived : current;
+  const pendingCount = current.filter(d => d.status === 'pending').length;
+  const busyId =
+    (archive.isPending && archive.variables) || (remove.isPending && remove.variables) || null;
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -333,40 +379,63 @@ function DomainsPage(): ReactElement {
       />
       <ErrorNote error={archive.error ?? remove.error} />
 
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <FilterChip
-          active={filter === 'active'}
-          onClick={() => setFilter('active')}
-          label="Active"
-          count={domains.data?.filter(d => d.status === 'active').length ?? 0}
-          dot="bg-ok"
-        />
-        <FilterChip
-          active={filter === 'pending'}
-          onClick={() => setFilter('pending')}
-          label="Pending"
-          count={domains.data?.filter(d => d.status === 'pending').length ?? 0}
-          dot="bg-warn"
+          active={filter === 'current'}
+          onClick={() => setFilter('current')}
+          label="Active & pending"
+          count={current.length}
+          dot={pendingCount > 0 ? 'bg-warn' : 'bg-ok'}
         />
         <FilterChip
           active={filter === 'archived'}
           onClick={() => setFilter('archived')}
           label="Archived"
-          count={domains.data?.filter(d => d.status === 'archived').length ?? 0}
+          count={archived.length}
           dot="bg-ink-soft"
         />
-        <FilterChip
-          active={filter === 'all'}
-          onClick={() => setFilter('all')}
-          label="All"
-          count={domains.data?.length ?? 0}
-        />
+        <FilterChip active={filter === 'all'} onClick={() => setFilter('all')} label="All" count={all.length} />
+        {filter === 'current' && pendingCount > 0 && (
+          <span className="ml-1 text-[11.5px] text-ink-soft">
+            {pendingCount} waiting for Cloudflare onboarding
+          </span>
+        )}
       </div>
 
-      {visible.length ? (
+      {domains.isLoading ? (
+        <Table head={['Domain', 'Status', 'Emails', 'Added', '']}>
+          {[0, 1, 2].map(i => (
+            <tr key={i} aria-hidden>
+              <td className="px-4 py-3.5">
+                <Skeleton className="h-3.5 w-40" />
+                <Skeleton className="mt-2 h-2.5 w-28" />
+              </td>
+              <td className="px-4 py-3.5">
+                <Skeleton className="h-4 w-16 rounded-full" />
+                <Skeleton className="mt-2 h-2.5 w-20" />
+              </td>
+              <td className="px-4 py-3.5">
+                <Skeleton className="h-3 w-8" />
+              </td>
+              <td className="px-4 py-3.5">
+                <Skeleton className="h-2.5 w-28" />
+              </td>
+              <td className="px-4 py-3.5">
+                <Skeleton className="ml-auto h-8 w-40 rounded-[10px]" />
+              </td>
+            </tr>
+          ))}
+        </Table>
+      ) : visible.length ? (
         <Table head={['Domain', 'Status', 'Emails', 'Added', '']}>
           {visible.map(d => (
-            <tr key={d.id} className={d.status === 'archived' ? 'opacity-70' : ''}>
+            <tr
+              key={d.id}
+              aria-busy={busyId === d.id}
+              className={`transition-[background-color,opacity] duration-700 ${
+                d.status === 'archived' ? 'opacity-70' : ''
+              } ${busyId === d.id ? 'opacity-45' : ''} ${spotlight === d.id ? 'bg-accent-soft' : ''}`}
+            >
               <td className="px-4 py-3">
                 <p className="text-[13px] font-semibold">{d.name}</p>
                 <p className="mt-0.5 font-mono text-[10.5px] text-ink-soft">
@@ -422,11 +491,11 @@ function DomainsPage(): ReactElement {
         </Table>
       ) : (
         <Empty>
-          {domains.isLoading
-            ? 'Loading…'
-            : filter === 'all'
-              ? 'No domains yet.'
-              : `No ${filter} domains.`}
+          {filter === 'all'
+            ? 'No domains yet.'
+            : filter === 'archived'
+              ? 'No archived domains.'
+              : 'No active or pending domains.'}
         </Empty>
       )}
 
@@ -465,7 +534,7 @@ function DomainsPage(): ReactElement {
                 Cancel
               </Button>
               <Button type="submit" disabled={add.isPending || !name}>
-                Add domain
+                {add.isPending ? 'Adding…' : 'Add domain'}
               </Button>
             </div>
           </form>
@@ -512,7 +581,13 @@ function DomainsPage(): ReactElement {
 
       {inspecting && <DomainDrawer d={inspecting} onClose={() => setInspecting(null)} />}
 
-      {verifying && <VerifyActivateModal d={verifying} onClose={() => setVerifying(null)} />}
+      {verifying && (
+        <VerifyActivateModal
+          d={verifying}
+          onClose={() => setVerifying(null)}
+          onActivated={() => follow(verifying.id, 'active')}
+        />
+      )}
 
       {archiving && (
         <ConfirmDialog
