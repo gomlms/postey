@@ -549,18 +549,36 @@ const fmtSize = (bytes: number): string =>
     ? `${(bytes / 1_048_576).toFixed(1)} MB`
     : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
-const snippetOf = (m: ConvMessage): string =>
-  (m.text ?? (m.html ? m.html.replace(/<[^>]+>/g, ' ') : ''))
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 140) || '(no content)';
+/** "SP" for "shiva prasad", "S" for a bare address. */
+const initialsOf = (name: string | null | undefined, email: string): string => {
+  const words = (name?.trim() || email.split('@')[0] || '?').split(/[\s._-]+/).filter(Boolean);
+  return words
+    .slice(0, 2)
+    .map(w => w[0]?.toUpperCase() ?? '')
+    .join('');
+};
 
-const statusTone = (s?: string): string =>
+function Avatar({ side, label }: { side: 'you' | 'them'; label: string }): ReactElement {
+  return (
+    <span
+      aria-hidden
+      className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] font-bold ${
+        side === 'you'
+          ? 'bg-accent text-white'
+          : 'border border-line bg-paper-deep text-ink'
+      }`}
+    >
+      {label}
+    </span>
+  );
+}
+
+const statusDot = (s?: string): string =>
   s === 'failed' || s === 'bounced' || s === 'complained'
-    ? 'bg-bad-soft text-bad'
+    ? 'bg-bad'
     : s === 'sent' || s === 'delivered'
-      ? 'bg-ok-soft text-ok'
-      : 'bg-warn-soft text-warn';
+      ? 'bg-ok'
+      : 'bg-warn';
 
 /** Attachment cards + cid map for one message, routed by direction. */
 const attachmentUrl = (m: ConvMessage, index: number): string =>
@@ -577,46 +595,54 @@ function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactEle
     return map;
   }, [m]);
   const files = m.attachments.filter(a => !(a.disposition === 'inline' && a.content_id));
-  const who = ourSide ? `you · ${m.from.split('@')[0]}@` : m.from_name || m.from;
 
   return (
-    <div className="overflow-hidden rounded-[14px] border border-line-soft bg-white">
-      <div className="flex items-baseline justify-between gap-3 px-4.5 pt-3.5">
-        <p className="min-w-0 truncate text-[13.5px] text-ink">
-          <span className={ourSide ? 'font-medium text-ink-soft' : 'font-semibold'}>{who}</span>{' '}
-          {!ourSide && m.from_name && <span className="text-ink-soft">&lt;{m.from}&gt;</span>}
-          {ourSide && m.status && (
-            <span
-              className={`ml-2 rounded-full px-2 py-px align-[1px] font-mono text-[9.5px] font-bold ${statusTone(m.status)}`}
-            >
-              {m.status}
-            </span>
-          )}
-        </p>
-        <span className="shrink-0 font-mono text-[10.5px] text-ink-soft">
+    <div
+      className={`overflow-hidden rounded-[14px] border border-line-soft px-4.5 pb-4 pt-3.5 ${
+        ourSide ? 'bg-paper' : 'bg-white'
+      }`}
+    >
+      <div className="flex items-start gap-2.5">
+        <Avatar side={ourSide ? 'you' : 'them'} label={ourSide ? 'Y' : initialsOf(m.from_name, m.from)} />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13.5px] leading-5 text-ink">
+            <span className="font-semibold">{ourSide ? 'You' : m.from_name || m.from}</span>
+            {(ourSide || m.from_name) && <span className="ml-1.5 text-ink-soft">{m.from}</span>}
+          </p>
+          <p className="truncate text-[11.5px] leading-4 text-ink-soft">to {m.to.join(', ')}</p>
+        </div>
+        <span className="shrink-0 font-mono text-[10.5px] leading-5 text-ink-soft">
           {fmtTime(m.created_at)}
         </span>
       </div>
-      <p className="px-4.5 pt-0.5 text-[11.5px] text-ink-soft">to {m.to.join(', ')}</p>
-      <div className="px-4.5 py-3.5">
+
+      <div className="mt-3 pl-9.5">
         <EmailBody html={m.html} text={m.text} cidMap={cidMap} />
+        {files.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {files.map(a => (
+              <a
+                key={a.index}
+                href={attachmentUrl(m, a.index)}
+                download={a.filename}
+                className="flex items-center gap-2 rounded-[10px] border border-line-soft bg-paper px-3 py-1.5 text-xs transition hover:border-accent/40"
+              >
+                <Paperclip className="h-3 w-3 shrink-0 text-ink-soft" />
+                <span className="max-w-52 truncate font-semibold text-accent-deep">{a.filename}</span>
+                <span className="font-mono text-[10px] text-ink-soft">{fmtSize(a.size)}</span>
+              </a>
+            ))}
+          </div>
+        )}
+        {ourSide && m.status && (
+          <p className="mt-2.5 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-soft">
+            <span
+              className={`inline-block h-1.5 w-1.5 rounded-full ${statusDot(m.status)}`}
+            />
+            {m.status}
+          </p>
+        )}
       </div>
-      {files.length > 0 && (
-        <div className="flex flex-wrap gap-2 px-4.5 pb-4">
-          {files.map(a => (
-            <a
-              key={a.index}
-              href={attachmentUrl(m, a.index)}
-              download={a.filename}
-              className="flex items-center gap-2 rounded-[10px] border border-line-soft bg-paper px-3 py-1.5 text-xs transition hover:border-accent/40"
-            >
-              <Paperclip className="h-3 w-3 shrink-0 text-ink-soft" />
-              <span className="max-w-52 truncate font-semibold text-accent-deep">{a.filename}</span>
-              <span className="font-mono text-[10px] text-ink-soft">{fmtSize(a.size)}</span>
-            </a>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
@@ -625,18 +651,19 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
   const qc = useQueryClient();
   const latestInbound = [...d.messages].reverse().find(m => m.kind === 'inbound');
   const root = d.messages[0];
-
-  /* Latest message and anything unread open expanded; the rest collapse to
-   * one line. read_at in the response reflects the state BEFORE this fetch
-   * marked things read, so fresh mail arrives expanded. */
-  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
-    const map: Record<string, boolean> = {};
-    d.messages.forEach((m, i) => {
-      if (i === d.messages.length - 1 || (m.kind === 'inbound' && !m.read_at)) map[m.id] = true;
-    });
-    return map;
-  });
-  const toggle = (id: string): void => setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
+  const last = d.messages[d.messages.length - 1];
+  const anyInbound = d.messages.find(m => m.kind === 'inbound');
+  const themName = anyInbound?.from_name || d.counterpart || null;
+  const themEmail = anyInbound?.from ?? d.counterpart ?? null;
+  /* The reply goes to whoever the thread is with: the last inbound sender,
+   * or (for a thread we started with no reply yet) the original recipients. */
+  const replyTo = latestInbound
+    ? [latestInbound.from]
+    : root?.kind === 'outbound' && root.to.length
+      ? root.to
+      : d.counterpart
+        ? [d.counterpart]
+        : [];
 
   const [replyText, setReplyText] = useState('');
   const [files, setFiles] = useState<
@@ -729,56 +756,38 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
 
       <h1 className="mt-2 text-[21px] font-semibold leading-snug text-ink">{d.subject}</h1>
 
-      <div className="mt-4 space-y-2">
-        {d.messages.map(m => {
-          const ourSide = m.kind === 'outbound';
-          if (!expanded[m.id]) {
-            return (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => toggle(m.id)}
-                className="flex w-full items-baseline gap-2.5 rounded-[14px] border border-line-soft bg-paper px-4 py-2.5 text-left transition hover:border-line"
-              >
-                <span
-                  className={`shrink-0 text-[13px] ${ourSide ? 'font-medium text-ink-soft' : 'font-semibold text-ink'}`}
-                >
-                  {ourSide ? `you · ${m.from.split('@')[0]}@` : m.from_name || m.from}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-soft">
-                  {snippetOf(m)}
-                </span>
-                {ourSide && m.status && (
-                  <span
-                    className={`shrink-0 rounded-full px-2 py-px font-mono text-[9.5px] font-bold ${statusTone(m.status)}`}
-                  >
-                    {m.status}
-                  </span>
-                )}
-                {m.attachments.length > 0 && (
-                  <Paperclip className="h-3 w-3 shrink-0 text-ink-soft" />
-                )}
-                <span className="shrink-0 font-mono text-[10.5px] text-ink-soft">
-                  {fmtTime(m.created_at)}
-                </span>
-              </button>
-            );
-          }
-          return (
-            <div key={m.id} onClick={() => d.messages.length > 1 && toggle(m.id)} className={d.messages.length > 1 ? 'cursor-pointer' : ''}>
-              <div onClick={e => e.stopPropagation()} className="cursor-auto">
-                <Message m={m} ourSide={ourSide} />
-              </div>
-            </div>
-          );
-        })}
+      {themEmail && d.our_address && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-ink-soft">
+          <Avatar side="them" label={initialsOf(themName, themEmail)} />
+          <span className="font-semibold text-ink">{themName ?? themEmail}</span>
+          {themName && <span>{themEmail}</span>}
+          <span className="px-1">↔</span>
+          <Avatar side="you" label="Y" />
+          <span className="font-semibold text-ink">you</span>
+          <span>{d.our_address}</span>
+          {last && (
+            <span
+              className={`ml-1 rounded-full px-2 py-px font-mono text-[9.5px] font-bold uppercase ${
+                last.kind === 'inbound' ? 'bg-warn-soft text-warn' : 'bg-ok-soft text-ok'
+              }`}
+            >
+              {last.kind === 'inbound' ? 'your turn' : 'waiting on them'}
+            </span>
+          )}
+        </div>
+      )}
+
+      <div className="mt-4 space-y-2.5">
+        {d.messages.map(m => (
+          <Message key={m.id} m={m} ourSide={m.kind === 'outbound'} />
+        ))}
       </div>
 
       {canReply && (
         <div className="mt-5 rounded-2xl border border-line bg-paper/60 px-4 py-3">
-          <p className="font-mono text-[10.5px] text-ink-soft">
-            replying as <b className="text-ink">{d.our_address}</b> · lands in the email log like
-            any send
+          <p className="truncate font-mono text-[10.5px] text-ink-soft">
+            replying as <b className="text-ink">{d.our_address}</b>
+            {replyTo.length > 0 && <> · to {replyTo.join(', ')}</>}
           </p>
           <textarea
             className="mt-2 min-h-[88px] w-full resize-y rounded-[10px] border border-line bg-card px-3 py-2.5 text-[13px] leading-relaxed text-ink outline-none transition placeholder:text-ink-soft/45 focus:border-accent focus:ring-2 focus:ring-accent/15"
@@ -828,9 +837,7 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
               >
                 <Paperclip className="h-4 w-4" />
               </button>
-              <span className="text-[10.5px] text-ink-soft">
-                delivered by the send pipeline · plain text
-              </span>
+              <span className="text-[10.5px] text-ink-soft">plain text · shows in the email log</span>
             </span>
             <Button onClick={() => reply.mutate()} disabled={reply.isPending || !replyText.trim()}>
               {reply.isPending ? 'Sending…' : 'Send reply'}
