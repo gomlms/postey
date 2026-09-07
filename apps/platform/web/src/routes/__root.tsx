@@ -1,9 +1,7 @@
-import { useState, type ReactElement } from 'react';
+import { type ReactElement } from 'react';
 import { createRootRoute, Link, Outlet, useRouterState, Navigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Check,
-  ChevronsUpDown,
   Gauge,
   Globe,
   Inbox,
@@ -11,6 +9,7 @@ import {
   LayoutTemplate,
   Plug,
   Plus,
+  Send,
   ShieldOff,
   Sparkles,
   UserRound,
@@ -32,28 +31,32 @@ interface NavItem {
   countKey?: 'last7d' | 'suppressions';
 }
 
-const SECTIONS: { label: string | null; items: NavItem[] }[] = [
+/* One sidebar for both capabilities. Root objects on top, then the two
+ * capabilities in the order they get set up - named exactly as the pills on
+ * the Domains page name them - then the developer surface both share. */
+const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = [
   {
     label: null,
     items: [
       { to: '/', label: 'Overview', icon: Gauge },
-      { to: '/emails', label: 'Emails', icon: Inbox, countKey: 'last7d' },
-    ],
-  },
-  {
-    label: 'Send',
-    items: [
       { to: '/domains', label: 'Domains', icon: Globe },
-      { to: '/keys', label: 'API keys', icon: KeyRound },
-      { to: '/templates', label: 'Templates', icon: LayoutTemplate },
-      { to: '/mcp', label: 'MCP server', icon: Plug },
     ],
   },
   {
-    label: 'Deliverability',
+    label: 'Sending',
     items: [
+      { to: '/emails', label: 'Emails', icon: Send, countKey: 'last7d' },
+      { to: '/templates', label: 'Templates', icon: LayoutTemplate },
       { to: '/suppressions', label: 'Suppressions', icon: ShieldOff, countKey: 'suppressions' },
+    ],
+  },
+  { label: 'Inbox', items: [], inbox: true },
+  {
+    label: 'Integrations',
+    items: [
+      { to: '/keys', label: 'API keys', icon: KeyRound },
       { to: '/webhooks', label: 'Webhooks', icon: Webhook },
+      { to: '/mcp', label: 'MCP server', icon: Plug },
     ],
   },
 ];
@@ -109,91 +112,87 @@ function UpdatePill(): ReactElement | null {
   );
 }
 
-/* ── product switcher ────────────────────────────────────────────── */
+/* ── brand ───────────────────────────────────────────────────────── */
 
-type Product = 'send' | 'inbox';
-
-const PRODUCT_META: Record<
-  Product,
-  { name: string; tagline: string; home: string; chip: string }
-> = {
-  send: { name: 'Send', tagline: 'Transactional email API', home: '/', chip: 'bg-[#ff4d6d]' },
-  inbox: { name: 'Inbox', tagline: 'Replies & inbound mail', home: '/inbox', chip: 'bg-[#3f5bd9]' },
-};
-
-function ProductSwitcher({
-  product,
-  inboxUnread,
-}: {
-  product: Product;
-  inboxUnread: number;
-}): ReactElement {
-  const [open, setOpen] = useState(false);
-  const meta = PRODUCT_META[product];
+function Brand(): ReactElement {
   return (
-    <div className="relative px-3 pb-2 pt-3">
-      <button
-        type="button"
-        onClick={() => setOpen(o => !o)}
-        className={`flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition ${
-          open ? 'border-line-soft bg-card' : 'border-transparent hover:border-line-soft hover:bg-card/70'
-        }`}
-      >
-        <img src="/logo.svg" alt="" className="h-6 w-6" />
-        <span className="min-w-0">
-          <span className="block text-[15px] font-semibold leading-tight tracking-tight text-ink">
-            postey<span className="text-accent">.</span>
-          </span>
-          <span className="block text-[9.5px] font-bold uppercase tracking-[0.14em] text-accent-deep">
-            {meta.name}
-          </span>
-        </span>
-        <ChevronsUpDown className="ml-auto h-3.5 w-3.5 shrink-0 text-ink-soft/70" />
-      </button>
-      {open && (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute left-3 right-3 z-50 mt-1.5 rounded-xl border border-line-soft bg-card p-1.5 shadow-[0_20px_44px_-16px_rgba(30,25,18,0.3)]">
-            {(Object.keys(PRODUCT_META) as Product[]).map(p => {
-              const m = PRODUCT_META[p];
-              const active = p === product;
+    <Link to="/" className="flex items-center gap-2.5 px-5 pb-2 pt-4">
+      <img src="/logo.svg" alt="" className="h-6 w-6" />
+      <span className="text-[15px] font-semibold leading-tight tracking-tight text-ink">
+        postey<span className="text-accent">.</span>
+      </span>
+    </Link>
+  );
+}
+
+/* ── inbox nav block ─────────────────────────────────────────────── */
+
+const unreadBadge = (n: number): ReactElement | null =>
+  n > 0 ? (
+    <span className="ml-auto rounded-full bg-accent-soft px-1.5 py-px font-mono text-[10px] font-bold text-accent-deep tabular-nums">
+      {n > 99 ? '99+' : n}
+    </span>
+  ) : null;
+
+function InboxNav({
+  active,
+  addr,
+  unread,
+  loading,
+  byDomain,
+  navLink,
+}: {
+  active: boolean;
+  addr: string | undefined;
+  unread: number;
+  loading: boolean;
+  byDomain: Map<string, InboxAddressRow[]>;
+  navLink: (active: boolean) => string;
+}): ReactElement {
+  const allActive = active && !addr;
+  return (
+    <>
+      <div className="space-y-0.5">
+        <Link to="/inbox" className={navLink(allActive)}>
+          <Inbox className={`h-4 w-4 ${allActive ? 'text-ink' : 'text-ink-soft/70'}`} />
+          All mail
+          {unreadBadge(unread)}
+        </Link>
+      </div>
+      {loading && (
+        <div aria-busy className="space-y-2 px-2.5 pt-3">
+          <Skeleton className="h-2.5 w-20" />
+          <Skeleton className="h-3 w-24" />
+        </div>
+      )}
+      {[...byDomain.entries()].map(([domainName, rows]) => (
+        <div key={domainName}>
+          <div className="truncate px-2.5 pb-1 pt-2.5 font-mono text-[10px] font-semibold tracking-tight text-ink-soft/70">
+            {domainName}
+          </div>
+          <div className="space-y-0.5">
+            {rows.map(a => {
+              const rowActive = active && addr === a.id;
               return (
-                <Link
-                  key={p}
-                  to={m.home}
-                  onClick={() => setOpen(false)}
-                  className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 transition ${
-                    active ? 'bg-paper' : 'hover:bg-paper/70'
-                  }`}
-                >
-                  <span
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-white ${m.chip}`}
-                  >
-                    <Inbox className="h-3.5 w-3.5" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-[13px] font-semibold text-ink">{m.name}</span>
-                    <span className="block text-[10.5px] leading-tight text-ink-soft">
-                      {m.tagline}
-                    </span>
-                  </span>
-                  {active ? (
-                    <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-ok" />
-                  ) : p === 'inbox' && inboxUnread > 0 ? (
-                    <span className="ml-auto shrink-0 rounded-full bg-[#e7ebfc] px-2 py-0.5 text-[10px] font-bold text-[#3f51c9]">
-                      {inboxUnread > 99 ? '99+' : inboxUnread}
-                    </span>
-                  ) : null}
+                <Link key={a.id} to="/inbox" search={{ addr: a.id }} className={navLink(rowActive)}>
+                  <span className="truncate font-mono text-[12px]">{a.local_part}@</span>
+                  {unreadBadge(Number(a.unread_count || 0))}
                 </Link>
               );
             })}
-            <p className="border-t border-line-soft px-2.5 pb-1 pt-2 text-[9.5px] text-ink-soft/80">
-              One instance · one login · shared domains
-            </p>
           </div>
-        </>
-      )}
-    </div>
+        </div>
+      ))}
+      <div className="pt-2">
+        <Link
+          to="/inbox"
+          search={{ new: true }}
+          className="flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-line px-2.5 py-1.5 text-[12px] font-semibold text-ink-soft transition hover:border-accent/50 hover:text-accent-deep"
+        >
+          <Plus className="h-3.5 w-3.5" /> New address
+        </Link>
+      </div>
+    </>
   );
 }
 
@@ -222,7 +221,6 @@ function RootLayout(): ReactElement {
     retry: false,
   });
 
-  const product: Product = path.startsWith('/inbox') ? 'inbox' : 'send';
   const inboxUnread =
     addresses.data?.reduce((sum, a) => sum + Number(a.unread_count || 0), 0) ?? 0;
   const byDomain = new Map<string, InboxAddressRow[]>();
@@ -249,18 +247,27 @@ function RootLayout(): ReactElement {
     }`;
 
   return (
-    <div className={`flex min-h-screen ${product === 'inbox' ? 'product-inbox' : ''}`}>
+    <div className="flex min-h-screen">
       <aside className="sticky top-0 flex h-screen w-[220px] shrink-0 flex-col border-r border-[#ded5c6] bg-paper-deep">
-        <ProductSwitcher product={product} inboxUnread={inboxUnread} />
+        <Brand />
         <nav className="flex-1 overflow-y-auto px-3">
-          {product === 'send' ? (
-            SECTIONS.map((section, si) => (
-              <div key={section.label ?? si}>
-                {section.label && (
-                  <div className="px-2.5 pb-1.5 pt-4 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-ink-soft/70">
-                    {section.label}
-                  </div>
-                )}
+          {SECTIONS.map((section, si) => (
+            <div key={section.label ?? si}>
+              {section.label && (
+                <div className="px-2.5 pb-1.5 pt-4 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-ink-soft/70">
+                  {section.label}
+                </div>
+              )}
+              {section.inbox ? (
+                <InboxNav
+                  active={path.startsWith('/inbox')}
+                  addr={search.addr}
+                  unread={inboxUnread}
+                  loading={addresses.isLoading}
+                  byDomain={byDomain}
+                  navLink={navLink}
+                />
+              ) : (
                 <div className="space-y-0.5">
                   {section.items.map(item => {
                     const active = item.to === '/' ? path === '/' : path.startsWith(item.to);
@@ -280,68 +287,11 @@ function RootLayout(): ReactElement {
                     );
                   })}
                 </div>
-              </div>
-            ))
-          ) : (
-            <>
-              <div className="space-y-0.5 pt-1">
-                <Link to="/inbox" className={navLink(!search.addr)}>
-                  <Inbox className={`h-4 w-4 ${!search.addr ? 'text-ink' : 'text-ink-soft/70'}`} />
-                  All mail
-                  {inboxUnread > 0 && (
-                    <span className="ml-auto rounded-full bg-accent-soft px-1.5 py-px font-mono text-[10px] font-bold text-accent-deep tabular-nums">
-                      {inboxUnread}
-                    </span>
-                  )}
-                </Link>
-              </div>
-              {addresses.isLoading && (
-                <div aria-busy className="space-y-2 px-2.5 pt-5">
-                  <Skeleton className="h-2.5 w-20" />
-                  <Skeleton className="h-3 w-28" />
-                  <Skeleton className="h-3 w-24" />
-                </div>
               )}
-              {[...byDomain.entries()].map(([domainName, rows]) => (
-                <div key={domainName}>
-                  <div className="truncate px-2.5 pb-1.5 pt-4 font-mono text-[10px] font-semibold tracking-tight text-ink-soft/70">
-                    {domainName}
-                  </div>
-                  <div className="space-y-0.5">
-                    {rows.map(a => {
-                      const active = search.addr === a.id;
-                      return (
-                        <Link
-                          key={a.id}
-                          to="/inbox"
-                          search={{ addr: a.id }}
-                          className={navLink(active)}
-                        >
-                          <span className="truncate font-mono text-[12px]">{a.local_part}@</span>
-                          {Number(a.unread_count) > 0 && (
-                            <span className="ml-auto rounded-full bg-accent-soft px-1.5 py-px font-mono text-[10px] font-bold text-accent-deep tabular-nums">
-                              {a.unread_count}
-                            </span>
-                          )}
-                        </Link>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-              <div className="pt-4">
-                <Link
-                  to="/inbox"
-                  search={{ new: true }}
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-line px-2.5 py-2 text-[12px] font-semibold text-ink-soft transition hover:border-accent/50 hover:text-accent-deep"
-                >
-                  <Plus className="h-3.5 w-3.5" /> New address
-                </Link>
-              </div>
-            </>
-          )}
+            </div>
+          ))}
         </nav>
-        {product === 'send' && <UpdatePill />}
+        <UpdatePill />
         <div className="flex items-center gap-2.5 border-t border-[#ded5c6] px-4 py-3.5">
           <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full bg-ink-deep text-cream">
             <UserRound className="h-3.5 w-3.5" />
