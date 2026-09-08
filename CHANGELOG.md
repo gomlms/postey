@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.47 - 2026-09-08
+
 ### Added
 
 - Live inbox: open dashboard tabs refresh the inbox list, badges and the open thread the moment mail lands, over a WebSocket to a per-instance Durable Object. No polling, nothing stored.
