@@ -13,6 +13,8 @@ export type Bindings = {
   SENDING_DOMAIN?: string;
   /** One-time code the first sign-up must present (set by the wizard). */
   CLAIM_TOKEN?: string;
+  /** Live inbox updates hub. Absent on instances deployed before v0.0.47. */
+  INBOX_HUB?: DurableObjectNamespace;
 };
 
 export type SessionUser = { id: string; email: string };

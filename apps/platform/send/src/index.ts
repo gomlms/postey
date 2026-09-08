@@ -240,11 +240,12 @@ async function handleSend(c: AppCtx): Promise<Response> {
   } else {
     const statements = [
       c.env.DB.prepare(
-        `INSERT INTO messages (id, domain_id, api_key_id, from_email, from_name, to_json, cc_json, bcc_json,
+        `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, cc_json, bcc_json,
            reply_to, subject, body_r2_key, headers_json, template_id, tags_json, idempotency_key, status,
            scheduled_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
+        id,
         id,
         domain.id,
         key.id,
@@ -526,9 +527,10 @@ async function getReplyAttachment(c: AppCtx): Promise<Response> {
  * A thread in Postey is a chain of alternating links: an outbound send,
  * inbound replies pointing at it (reply_to_message_id), our answers
  * pointing at those (in_reply_to_inbox_id), further replies pointing at
- * the answers, and so on. Given ANY id in the chain, expand both
- * directions to a fixpoint and return the whole exchange - bodies
- * included - as one chronological list. One call, full context. */
+ * the answers, and so on. Every row carries the id of the chain's root
+ * (thread_id, stamped at insert), so given ANY id in the chain the whole
+ * exchange is two indexed reads - bodies included - as one chronological
+ * list. One call, full context. */
 
 const CONVERSATION_CAP = 50;
 
@@ -536,58 +538,12 @@ async function getConversation(c: AppCtx): Promise<Response> {
   const key = c.get('apiKey');
   const seed = c.req.param('id') ?? '';
   if (!seed) return c.json({ error: 'Not found' }, 404);
-  const msgIds = new Set<string>();
-  const inbIds = new Set<string>();
-  if (seed.startsWith('inb')) inbIds.add(seed);
-  else msgIds.add(seed);
-
-  const expand = async (
-    table: string,
-    column: string,
-    values: string[]
-  ): Promise<{ id: string }[]> => {
-    if (values.length === 0) return [];
-    const marks = values.map(() => '?').join(', ');
-    const rows = await c.env.DB.prepare(
-      `SELECT id, ${column} AS link FROM ${table} WHERE ${column} IN (${marks})`
-    )
-      .bind(...values)
-      .all<{ id: string }>();
-    return rows.results;
-  };
-
-  for (let round = 0; round < 10; round++) {
-    const before = msgIds.size + inbIds.size;
-    if (before > CONVERSATION_CAP) break;
-
-    // children: inbound replies to known sends; our sends answering known inbound
-    for (const r of await expand('inbox_messages', 'reply_to_message_id', [...msgIds])) {
-      inbIds.add(r.id);
-    }
-    for (const r of await expand('messages', 'in_reply_to_inbox_id', [...inbIds])) {
-      msgIds.add(r.id);
-    }
-    // parents: what known rows point at
-    if (msgIds.size > 0) {
-      const marks = [...msgIds].map(() => '?').join(', ');
-      const rows = await c.env.DB.prepare(
-        `SELECT in_reply_to_inbox_id AS link FROM messages WHERE id IN (${marks}) AND in_reply_to_inbox_id IS NOT NULL`
-      )
-        .bind(...msgIds)
-        .all<{ link: string }>();
-      for (const r of rows.results) inbIds.add(r.link);
-    }
-    if (inbIds.size > 0) {
-      const marks = [...inbIds].map(() => '?').join(', ');
-      const rows = await c.env.DB.prepare(
-        `SELECT reply_to_message_id AS link FROM inbox_messages WHERE id IN (${marks}) AND reply_to_message_id IS NOT NULL`
-      )
-        .bind(...inbIds)
-        .all<{ link: string }>();
-      for (const r of rows.results) msgIds.add(r.link);
-    }
-    if (msgIds.size + inbIds.size === before) break;
-  }
+  const seedTable = seed.startsWith('inb') ? 'inbox_messages' : 'messages';
+  const seedRow = await c.env.DB.prepare(`SELECT thread_id FROM ${seedTable} WHERE id = ?`)
+    .bind(seed)
+    .first<{ thread_id: string | null }>();
+  if (!seedRow) return c.json({ error: 'Not found' }, 404);
+  const threadId = seedRow.thread_id ?? seed;
 
   const loadBody = async (
     bodyKey: string | null
@@ -606,30 +562,24 @@ async function getConversation(c: AppCtx): Promise<Response> {
     }
   };
 
-  const outbound =
-    msgIds.size > 0
-      ? (
-          await c.env.DB.prepare(
-            `SELECT id, domain_id, from_email, from_name, to_json, subject, status, body_r2_key,
-                    in_reply_to_inbox_id, created_at, sent_at
-             FROM messages WHERE id IN (${[...msgIds].map(() => '?').join(', ')})`
-          )
-            .bind(...msgIds)
-            .all<Record<string, unknown>>()
-        ).results
-      : [];
-  const inbound =
-    inbIds.size > 0
-      ? (
-          await c.env.DB.prepare(
-            `SELECT id, domain_id, from_email, from_name, to_email, subject, body_r2_key,
-                    reply_to_message_id, read_at, created_at
-             FROM inbox_messages WHERE id IN (${[...inbIds].map(() => '?').join(', ')})`
-          )
-            .bind(...inbIds)
-            .all<Record<string, unknown>>()
-        ).results
-      : [];
+  const outbound = (
+    await c.env.DB.prepare(
+      `SELECT id, domain_id, from_email, from_name, to_json, subject, status, body_r2_key,
+              in_reply_to_inbox_id, created_at, sent_at
+       FROM messages WHERE thread_id = ? ORDER BY created_at LIMIT ?`
+    )
+      .bind(threadId, CONVERSATION_CAP)
+      .all<Record<string, unknown>>()
+  ).results;
+  const inbound = (
+    await c.env.DB.prepare(
+      `SELECT id, domain_id, from_email, from_name, to_email, subject, body_r2_key,
+              reply_to_message_id, read_at, created_at
+       FROM inbox_messages WHERE thread_id = ? ORDER BY created_at LIMIT ?`
+    )
+      .bind(threadId, CONVERSATION_CAP)
+      .all<Record<string, unknown>>()
+  ).results;
 
   if (outbound.length + inbound.length === 0) return c.json({ error: 'Not found' }, 404);
   if (
@@ -698,7 +648,7 @@ async function getConversation(c: AppCtx): Promise<Response> {
     data: {
       seed,
       message_count: entries.length,
-      capped: msgIds.size + inbIds.size > CONVERSATION_CAP,
+      capped: outbound.length >= CONVERSATION_CAP || inbound.length >= CONVERSATION_CAP,
       messages: entries,
     },
   });
@@ -714,7 +664,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
   if (text.length > 500_000) return c.json({ error: 'Reply too large' }, 422);
 
   const inbound = await c.env.DB.prepare(
-    `SELECT m.id, m.domain_id, m.from_email, m.subject, m.message_id_header, m.references_header,
+    `SELECT m.id, m.thread_id, m.domain_id, m.from_email, m.subject, m.message_id_header, m.references_header,
             p.provider_message_id AS parent_provider_message_id,
             a.local_part, d.name AS domain_name, d.status AS domain_status
      FROM inbox_messages m
@@ -726,6 +676,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
     .bind(c.req.param('id'))
     .first<{
       id: string;
+      thread_id: string | null;
       domain_id: string;
       from_email: string;
       subject: string;
@@ -763,11 +714,12 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
 
   await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO messages (id, domain_id, api_key_id, from_email, to_json, reply_to, subject,
+      `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, to_json, reply_to, subject,
          body_r2_key, status, in_reply_to_inbox_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?)`
     ).bind(
       id,
+      inbound.thread_id ?? inbound.id,
       inbound.domain_id,
       key.id,
       fromEmail,

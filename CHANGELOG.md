@@ -6,6 +6,15 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Added
+
+- Live inbox: open dashboard tabs refresh the inbox list, badges and the open thread the moment mail lands, over a WebSocket to a per-instance Durable Object. No polling, nothing stored.
+- Nightly database backup: every table is exported as JSON lines into the instance's own R2 bucket under `backups/<date>/` at 02:00 UTC, with the last 14 days kept. The Overview shows when it last ran.
+
+### Changed
+
+- Conversations are stamped with their thread root (`thread_id`) at insert time and existing rows are backfilled, so the inbox list, `GET /api/conversations/:id` and the dashboard thread view are indexed reads instead of a recursive walk over reply links.
+
 ## 0.0.46 - 2026-09-07
 
 ### Added

@@ -1,5 +1,6 @@
 /** Email log + overview stats. */
 import { Hono } from 'hono';
+import { lastBackup } from '../lib/backup';
 import type { Bindings, Variables } from '../types';
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -57,6 +58,7 @@ app.get('/overview', async c => {
         .bind(since7d)
         .first<{ n: number }>(),
     ]);
+  const backup = await lastBackup(c.env);
   return c.json({
     data: {
       sentToday: today?.sent ?? 0,
@@ -70,6 +72,7 @@ app.get('/overview', async c => {
       lastSendAt: lastSend?.at ?? null,
       attention: attention.results,
       suppressed7d: suppressed7d?.n ?? 0,
+      lastBackupAt: backup?.at ?? null,
     },
   });
 });

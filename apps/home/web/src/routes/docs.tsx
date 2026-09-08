@@ -71,6 +71,7 @@ const NAV: { id: string; label: string }[] = [
   { id: 'inbox', label: 'Inbox setup' },
   { id: 'mcp', label: 'MCP for agents' },
   { id: 'updates', label: 'Updates' },
+  { id: 'backups', label: 'Backups' },
 ];
 
 function DocsPage(): ReactElement {
@@ -293,6 +294,17 @@ function verifyPostey(rawBody, signatureHeader) {
             checks the registry and applies updates with one click from the dashboard - a failed
             update never takes down a live instance. Nothing in an update, or in normal
             operation, gives Postey the project access to your mail.
+          </P>
+
+          <H2 id="backups">Backups</H2>
+          <P>
+            Every night at 02:00 UTC the dashboard worker exports the database - every table, one
+            JSON-lines file each - into your own R2 bodies bucket under{' '}
+            <Mono>backups/&lt;date&gt;/</Mono>, with a <Mono>manifest.json</Mono> beside them.
+            The last 14 days are kept. Bodies and attachments already live in the same bucket, so
+            a date folder plus the <Mono>bodies/</Mono> and <Mono>inbox/</Mono> prefixes is a
+            complete copy of the instance. The Overview shows when the last backup ran. Nothing to
+            configure, and nothing leaves your account.
           </P>
         </article>
       </main>

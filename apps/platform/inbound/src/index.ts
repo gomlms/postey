@@ -11,12 +11,14 @@
  *  3. Everything else is rejected so senders learn the mailbox is unattended.
  */
 import PostalMime from 'postal-mime';
-import { newId, signWebhook, type WebhookEvent } from '@postey/shared';
+import { newId, notifyInboxHub, signWebhook, type WebhookEvent } from '@postey/shared';
 
 type Bindings = {
   DB: D1Database;
   BODIES: R2Bucket;
   ENVIRONMENT: string;
+  /** Dashboard worker's live-updates hub; absent until the wizard updates both workers. */
+  INBOX_HUB?: DurableObjectNamespace;
 };
 
 export default {
@@ -94,15 +96,18 @@ async function storeInbound(
     .filter(Boolean)
     .slice(0, 10);
   let parentId: string | null = null;
+  // The thread root: the parent's thread if this is a reply, else this mail.
+  let threadId = id;
   for (const ref of refIds) {
     const bare = ref.replace(/^<|>$/g, '');
     const hit = await env.DB.prepare(
-      'SELECT id FROM messages WHERE provider_message_id IN (?, ?, ?) LIMIT 1'
+      'SELECT id, thread_id FROM messages WHERE provider_message_id IN (?, ?, ?) LIMIT 1'
     )
       .bind(ref, `<${bare}>`, bare)
-      .first<{ id: string }>();
+      .first<{ id: string; thread_id: string | null }>();
     if (hit) {
       parentId = hit.id;
+      threadId = hit.thread_id ?? hit.id;
       break;
     }
   }
@@ -143,13 +148,14 @@ async function storeInbound(
   await env.BODIES.put(bodyKey, JSON.stringify({ html, text, attachments }));
 
   await env.DB.prepare(
-    `INSERT INTO inbox_messages (id, address_id, domain_id, from_email, from_name, to_email,
+    `INSERT INTO inbox_messages (id, thread_id, address_id, domain_id, from_email, from_name, to_email,
        subject, snippet, body_r2_key, message_id_header, references_header,
        reply_to_message_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
+      threadId,
       meta.address.id,
       meta.address.domain_id,
       parsed.from?.address?.toLowerCase() ?? meta.from,
@@ -164,6 +170,16 @@ async function storeInbound(
       now
     )
     .run();
+
+  // Open dashboard tabs refresh their inbox; never blocks storing the mail.
+  ctx.waitUntil(
+    notifyInboxHub(env.INBOX_HUB, {
+      type: 'inbox.message',
+      id,
+      address_id: meta.address.id,
+      thread_id: threadId,
+    })
+  );
 
   /* Full-fidelity webhook: receivers get the parsed text (capped) and the
    * attachment manifest inline, so acting on a reply needs no fetch back.

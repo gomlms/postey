@@ -18,5 +18,12 @@ migrations_dir = "../api/src/db/migrations"
 binding = "BODIES"
 bucket_name = "postey-bodies-dev"
 
+# Live inbox updates: the dashboard worker owns the InboxHub object; this
+# worker only pokes it when mail lands (cross-script binding).
+[[durable_objects.bindings]]
+name = "INBOX_HUB"
+class_name = "InboxHub"
+script_name = "postey-api-dev"
+
 [vars]
 ENVIRONMENT = "development"

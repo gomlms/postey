@@ -363,6 +363,19 @@ async function ensureEventSubscription(
   });
 }
 
+/** Current Durable Object migration tag of a script, or null when the
+ *  script has none (or does not exist). Same field wrangler reads. */
+async function migrationTag(ctx: EngineCtx, cf: Cf, name: string): Promise<string | null> {
+  try {
+    const svc = (await cf('GET', `/accounts/${ctx.accountId}/workers/services/${name}`)) as {
+      default_environment?: { script?: { migration_tag?: string | null } };
+    };
+    return svc?.default_environment?.script?.migration_tag ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function scriptExists(ctx: EngineCtx, cf: Cf, name: string): Promise<boolean> {
   try {
     await cf('GET', `/accounts/${ctx.accountId}/workers/services/${name}`);
@@ -515,29 +528,25 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
 
   await ensureEventSubscription(ctx, cf, eventsQueueId);
 
-  await step(ctx, 'inbound-worker', 'Deploy inbound worker', async () => {
-    await uploadWorker(ctx, cf, N.inboundWorker, await ctx.artifacts.inboundWorker(), {
-      main_module: 'worker.js',
-      compatibility_date: '2026-08-01',
-      bindings: [
-        { type: 'd1', name: 'DB', id: d1Id },
-        { type: 'r2_bucket', name: 'BODIES', bucket_name: N.bucket },
-        { type: 'plain_text', name: 'ENVIRONMENT', text: 'production' },
-      ],
-    });
-  });
-
   const assetsJwt = await uploadAssets(ctx, cf, N.apiWorker);
 
   await step(ctx, 'api-worker', 'Deploy dashboard worker', async () => {
+    // The InboxHub class needs a one-time "new class" migration; the API
+    // rejects a repeat, so only send it while the script carries no tag yet.
+    const migrated = Boolean(await migrationTag(ctx, cf, N.apiWorker));
     await uploadWorker(ctx, cf, N.apiWorker, await ctx.artifacts.apiWorker(), {
       main_module: 'worker.js',
       compatibility_date: '2026-08-01',
       compatibility_flags: ['nodejs_compat'],
+      ...(migrated ? {} : { migrations: { new_tag: 'v1', new_sqlite_classes: ['InboxHub'] } }),
+      // The nightly backup pages through every table; large logs need more
+      // than the 30 s default CPU budget.
+      limits: { cpu_ms: 300_000 },
       bindings: [
         { type: 'd1', name: 'DB', id: d1Id },
         { type: 'r2_bucket', name: 'BODIES', bucket_name: N.bucket },
         { type: 'assets', name: 'ASSETS' },
+        { type: 'durable_object_namespace', name: 'INBOX_HUB', class_name: 'InboxHub' },
         { type: 'send_email', name: 'EMAIL' },
         { type: 'plain_text', name: 'ENVIRONMENT', text: 'production' },
         { type: 'plain_text', name: 'SEND_URL', text: sendUrl },
@@ -557,7 +566,32 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
         },
       },
     });
+    // Nightly JSON backup of the database into the bodies bucket.
+    await cf('PUT', `/accounts/${ctx.accountId}/workers/scripts/${N.apiWorker}/schedules`, [
+      { cron: '0 2 * * *' },
+    ]);
   });
+
+  await step(ctx, 'inbound-worker', 'Deploy inbound worker', async () => {
+    await uploadWorker(ctx, cf, N.inboundWorker, await ctx.artifacts.inboundWorker(), {
+      main_module: 'worker.js',
+      compatibility_date: '2026-08-01',
+      bindings: [
+        { type: 'd1', name: 'DB', id: d1Id },
+        { type: 'r2_bucket', name: 'BODIES', bucket_name: N.bucket },
+        { type: 'plain_text', name: 'ENVIRONMENT', text: 'production' },
+        // Live inbox updates: pokes the dashboard worker's hub when mail
+        // lands. Cross-script, so the dashboard worker must exist first.
+        {
+          type: 'durable_object_namespace',
+          name: 'INBOX_HUB',
+          class_name: 'InboxHub',
+          script_name: N.apiWorker,
+        },
+      ],
+    });
+  });
+
 
   await ensureSecrets(ctx, cf, N);
 

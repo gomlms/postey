@@ -13,7 +13,7 @@ export default defineConfig({
   server: {
     port: 6012,
     proxy: {
-      '/api': { target: 'http://localhost:6011', changeOrigin: true },
+      '/api': { target: 'http://localhost:6011', changeOrigin: true, ws: true },
     },
   },
 });

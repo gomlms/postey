@@ -91,9 +91,9 @@ export const PROVISION_PLAN: { stepId: string; label: string }[] = [
   { stepId: 'events-queue', label: 'Create delivery-events queue' },
   { stepId: 'send-worker', label: 'Deploy send worker' },
   { stepId: 'event-subscription', label: 'Subscribe to delivery events' },
-  { stepId: 'inbound-worker', label: 'Deploy inbound worker' },
   { stepId: 'assets', label: 'Upload dashboard assets' },
   { stepId: 'api-worker', label: 'Deploy dashboard worker' },
+  { stepId: 'inbound-worker', label: 'Deploy inbound worker' },
   { stepId: 'smoke', label: 'Verify the deployment' },
   { stepId: 'claim', label: 'Secure the first sign-up' },
 ];

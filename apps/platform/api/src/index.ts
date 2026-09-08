@@ -19,6 +19,9 @@ import {
 import { resourcesRoute } from './routes/resources';
 import { messagesRoute } from './routes/messages';
 import { inboxRoute } from './routes/inbox';
+import { runBackup } from './lib/backup';
+
+export { InboxHub } from './lib/inbox-hub';
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -94,6 +97,20 @@ app.get('/api/me', async c => {
 /* ── authenticated dashboard API ─────────────────────────────────── */
 
 app.use('/api/*', requireAuth);
+
+/* Live inbox updates: the browser's WebSocket is handed to the instance's
+ * InboxHub object. Session-authenticated like everything else under /api. */
+app.get('/api/inbox/live', c => {
+  if (!c.env.INBOX_HUB) {
+    return c.json({ error: 'Live updates need an update from postey.app.' }, 501);
+  }
+  if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {
+    return c.json({ error: 'Expected WebSocket upgrade' }, 426);
+  }
+  const stub = c.env.INBOX_HUB.get(c.env.INBOX_HUB.idFromName('inbox'));
+  return stub.fetch(new Request('https://inbox-hub/connect', c.req.raw));
+});
+
 const routes = app.route('/api', messagesRoute).route('/api', resourcesRoute).route('/api', inboxRoute);
 
 /* Unmatched non-API paths are SPA routes: serve the assets fallback. */
@@ -110,4 +127,14 @@ app.onError((err, c) => {
 
 export type AppType = typeof routes;
 
-export default { fetch: app.fetch };
+export default {
+  fetch: app.fetch,
+  /* Nightly backup (cron set by the wizard; see lib/backup.ts). */
+  scheduled(_event: ScheduledEvent, env: Bindings, ctx: ExecutionContext): void {
+    ctx.waitUntil(
+      runBackup(env)
+        .then(s => console.log(`backup ${s.date}: ${JSON.stringify(s.rows)}`))
+        .catch(err => console.error('backup failed:', err))
+    );
+  },
+};

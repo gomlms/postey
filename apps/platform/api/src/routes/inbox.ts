@@ -4,7 +4,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { zValidator } from '@hono/zod-validator';
-import { newId, randomHex, replyThreadHeaders } from '@postey/shared';
+import { newId, notifyInboxHub, randomHex, replyThreadHeaders } from '@postey/shared';
 import { routingDnsChecks } from '../lib/dns';
 import type { Bindings, Variables } from '../types';
 
@@ -238,45 +238,25 @@ interface InboundListRow {
   created_at: number;
 }
 
-/* One row per CONVERSATION, Gmail-style. Every inbound mail is walked up its
- * chain (reply_to_message_id -> in_reply_to_inbox_id -> ...) to the thread
- * root in a single recursive query; rows sharing a root collapse into one
- * entry whose id IS the root, so the URL for a thread never changes as it
- * grows. Newest 300 inbound mails per view are considered - plenty for a
- * dashboard list that shows 50. */
+/* One row per CONVERSATION, Gmail-style. Every inbound row carries the id
+ * of its thread root (thread_id, stamped at insert, backfilled by migration
+ * 0005), so rows sharing a root collapse into one entry whose id IS the
+ * root and the URL for a thread never changes as it grows. Newest 300
+ * inbound mails per view are considered - plenty for a list that shows 50. */
 const THREAD_SCAN = 300;
-const THREAD_WALK_SQL = `
-  WITH RECURSIVE
-    recent AS (
-      SELECT id FROM inbox_messages WHERE (?1 IS NULL OR address_id = ?1)
-      ORDER BY created_at DESC LIMIT ?2
-    ),
-    walk(start_id, node_id, kind, depth) AS (
-      SELECT id, id, 'inb', 0 FROM recent
-      UNION ALL
-      SELECT w.start_id, im.reply_to_message_id, 'msg', w.depth + 1
-        FROM walk w JOIN inbox_messages im ON im.id = w.node_id
-        WHERE w.kind = 'inb' AND im.reply_to_message_id IS NOT NULL AND w.depth < 60
-      UNION ALL
-      SELECT w.start_id, m.in_reply_to_inbox_id, 'inb', w.depth + 1
-        FROM walk w JOIN messages m ON m.id = w.node_id
-        WHERE w.kind = 'msg' AND m.in_reply_to_inbox_id IS NOT NULL AND w.depth < 60
-    ),
-    roots AS (
-      SELECT start_id, node_id AS root_id FROM walk w
-      WHERE depth = (SELECT MAX(depth) FROM walk w2 WHERE w2.start_id = w.start_id)
-    )
-  SELECT m.id, r.root_id, m.address_id, m.from_email, m.from_name, m.to_email, m.subject,
-         m.snippet, m.reply_to_message_id, m.read_at, m.created_at
-  FROM roots r JOIN inbox_messages m ON m.id = r.start_id
-  ORDER BY m.created_at DESC`;
+const THREAD_LIST_SQL = `
+  SELECT m.id, COALESCE(m.thread_id, m.id) AS root_id, m.address_id, m.from_email, m.from_name,
+         m.to_email, m.subject, m.snippet, m.reply_to_message_id, m.read_at, m.created_at
+  FROM inbox_messages m
+  WHERE (?1 IS NULL OR m.address_id = ?1)
+  ORDER BY m.created_at DESC LIMIT ?2`;
 
 const stripReply = (subject: string): string => subject.replace(/^\s*((re|fwd?|fw)\s*:\s*)+/i, '');
 
 app.get('/inbox/messages', async c => {
   const addressId = c.req.query('address_id') || null;
   const limit = Math.min(Number(c.req.query('limit') ?? 50), 100);
-  const inbound = await c.env.DB.prepare(THREAD_WALK_SQL)
+  const inbound = await c.env.DB.prepare(THREAD_LIST_SQL)
     .bind(addressId, THREAD_SCAN)
     .all<InboundListRow>();
 
@@ -405,38 +385,12 @@ app.get('/inbox/messages', async c => {
 
 app.get('/inbox/conversations/:id', async c => {
   const seed = c.req.param('id');
-  const msgIds = new Set<string>();
-  const inbIds = new Set<string>();
-  if (seed.startsWith('inb')) inbIds.add(seed);
-  else msgIds.add(seed);
-
-  for (let round = 0; round < 10; round++) {
-    const before = msgIds.size + inbIds.size;
-    if (before > 50) break;
-    if (msgIds.size > 0) {
-      const marks = [...msgIds].map(() => '?').join(', ');
-      const kids = await c.env.DB.prepare(
-        `SELECT id FROM inbox_messages WHERE reply_to_message_id IN (${marks})`
-      ).bind(...msgIds).all<{ id: string }>();
-      for (const r of kids.results) inbIds.add(r.id);
-      const parents = await c.env.DB.prepare(
-        `SELECT in_reply_to_inbox_id AS link FROM messages WHERE id IN (${marks}) AND in_reply_to_inbox_id IS NOT NULL`
-      ).bind(...msgIds).all<{ link: string }>();
-      for (const r of parents.results) inbIds.add(r.link);
-    }
-    if (inbIds.size > 0) {
-      const marks = [...inbIds].map(() => '?').join(', ');
-      const kids = await c.env.DB.prepare(
-        `SELECT id FROM messages WHERE in_reply_to_inbox_id IN (${marks})`
-      ).bind(...inbIds).all<{ id: string }>();
-      for (const r of kids.results) msgIds.add(r.id);
-      const parents = await c.env.DB.prepare(
-        `SELECT reply_to_message_id AS link FROM inbox_messages WHERE id IN (${marks}) AND reply_to_message_id IS NOT NULL`
-      ).bind(...inbIds).all<{ link: string }>();
-      for (const r of parents.results) msgIds.add(r.link);
-    }
-    if (msgIds.size + inbIds.size === before) break;
-  }
+  const seedTable = seed.startsWith('inb') ? 'inbox_messages' : 'messages';
+  const seedRow = await c.env.DB.prepare(`SELECT thread_id FROM ${seedTable} WHERE id = ?`)
+    .bind(seed)
+    .first<{ thread_id: string | null }>();
+  if (!seedRow) return c.json({ error: 'Not found' }, 404);
+  const threadId = seedRow.thread_id ?? seed;
 
   const loadBody = async (
     key: string | null
@@ -455,24 +409,24 @@ app.get('/inbox/conversations/:id', async c => {
     }
   };
 
-  const outbound =
-    msgIds.size > 0
-      ? (
-          await c.env.DB.prepare(
-            `SELECT id, from_email, to_json, subject, status, body_r2_key, created_at, sent_at
-             FROM messages WHERE id IN (${[...msgIds].map(() => '?').join(', ')})`
-          ).bind(...msgIds).all<Record<string, unknown>>()
-        ).results
-      : [];
-  const inbound =
-    inbIds.size > 0
-      ? (
-          await c.env.DB.prepare(
-            `SELECT id, address_id, from_email, from_name, to_email, subject, body_r2_key, read_at, created_at
-             FROM inbox_messages WHERE id IN (${[...inbIds].map(() => '?').join(', ')})`
-          ).bind(...inbIds).all<Record<string, unknown>>()
-        ).results
-      : [];
+  const outbound = (
+    await c.env.DB.prepare(
+      `SELECT id, from_email, to_json, subject, status, body_r2_key, created_at, sent_at
+       FROM messages WHERE thread_id = ? ORDER BY created_at LIMIT 50`
+    )
+      .bind(threadId)
+      .all<Record<string, unknown>>()
+  ).results;
+  const inbound = (
+    await c.env.DB.prepare(
+      `SELECT id, address_id, from_email, from_name, to_email, subject, body_r2_key,
+              reply_to_message_id, read_at, created_at
+       FROM inbox_messages WHERE thread_id = ? ORDER BY created_at LIMIT 50`
+    )
+      .bind(threadId)
+      .all<Record<string, unknown>>()
+  ).results;
+
   if (outbound.length + inbound.length === 0) return c.json({ error: 'Not found' }, 404);
 
   const entries = await Promise.all([
@@ -785,10 +739,10 @@ app.post(
 
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO messages (id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
+        `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
            subject, body_r2_key, status, created_at)
-         VALUES (?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?)`
-      ).bind(id, address.d_id, fromEmail, JSON.stringify(recipients), fromEmail, input.subject, bodyKey, now),
+         VALUES (?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?)`
+      ).bind(id, id, address.d_id, fromEmail, JSON.stringify(recipients), fromEmail, input.subject, bodyKey, now),
       ...recipients.map(r =>
         c.env.DB.prepare(
           "INSERT INTO message_recipients (message_id, address, kind, status, updated_at) VALUES (?, ?, 'to', 'queued', ?)"
@@ -798,6 +752,10 @@ app.post(
         "INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, 'queued', ?, ?)"
       ).bind(newId('evt'), id, JSON.stringify({ composed_from: input.address_id }), now),
     ]);
+    // Other open tabs see the new sent thread without a reload.
+    c.executionCtx.waitUntil(
+      notifyInboxHub(c.env.INBOX_HUB, { type: 'inbox.message', id, address_id: input.address_id, thread_id: id })
+    );
 
     try {
       const response = await c.env.EMAIL.send({
@@ -861,7 +819,7 @@ app.post(
     if (!input.html && !input.text) return c.json({ error: 'A reply body is required' }, 422);
 
     const inbound = await c.env.DB.prepare(
-      `SELECT m.id, m.from_email, m.subject, m.message_id_header, m.references_header,
+      `SELECT m.id, m.thread_id, m.address_id, m.from_email, m.subject, m.message_id_header, m.references_header,
               p.provider_message_id AS parent_provider_message_id, a.local_part,
               d.id AS d_id, d.name AS domain_name, d.status AS domain_status
        FROM inbox_messages m
@@ -873,6 +831,8 @@ app.post(
       .bind(c.req.param('id'))
       .first<{
         id: string;
+        thread_id: string | null;
+        address_id: string;
         from_email: string;
         subject: string;
         message_id_header: string | null;
@@ -925,11 +885,12 @@ app.post(
 
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO messages (id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
+        `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
            subject, body_r2_key, status, in_reply_to_inbox_id, created_at)
-         VALUES (?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?, ?)`
+         VALUES (?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?, ?)`
       ).bind(
         id,
+        inbound.thread_id ?? inbound.id,
         inbound.d_id,
         fromEmail,
         JSON.stringify([inbound.from_email]),
@@ -946,6 +907,14 @@ app.post(
         "INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, 'queued', ?, ?)"
       ).bind(newId('evt'), id, JSON.stringify({ reply_to: inbound.id }), now),
     ]);
+    c.executionCtx.waitUntil(
+      notifyInboxHub(c.env.INBOX_HUB, {
+        type: 'inbox.message',
+        id,
+        address_id: inbound.address_id,
+        thread_id: inbound.thread_id ?? inbound.id,
+      })
+    );
 
     try {
       const response = await c.env.EMAIL.send({

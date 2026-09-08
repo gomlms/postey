@@ -29,6 +29,7 @@ interface OverviewData {
   lastSendAt: number | null;
   attention: AttentionRow[];
   suppressed7d: number;
+  lastBackupAt?: number | null;
 }
 
 interface RecentRow {
@@ -314,6 +315,15 @@ function Overview(): ReactElement {
           )}
         </Card>
       </div>
+      {/* Quiet operational line: the nightly export lands in the instance's
+          own bucket, nothing to configure. */}
+      {d && (
+        <p className="mt-6 text-[11.5px] text-ink-soft/80">
+          {d.lastBackupAt
+            ? `Database backed up to your R2 bucket ${ago(d.lastBackupAt)} · nightly, last 14 days kept`
+            : 'Database backs up nightly to your R2 bucket (backups/) · first run at 02:00 UTC'}
+        </p>
+      )}
     </div>
   );
 }

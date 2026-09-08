@@ -21,6 +21,25 @@ bucket_name = "postey-bodies-dev"
 [[send_email]]
 name = "EMAIL"
 
+# Live inbox updates: one hub object per instance; dashboard tabs hold a
+# WebSocket, the inbound worker POSTs when mail lands. Stores nothing.
+[[durable_objects.bindings]]
+name = "INBOX_HUB"
+class_name = "InboxHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["InboxHub"]
+
+# Nightly JSON backup of the database into the bodies bucket (backups/<date>/).
+[triggers]
+crons = ["0 2 * * *"]
+
+# The backup pages through every table; a large email log needs more than
+# the 30 s default. Paid plans allow up to five minutes.
+[limits]
+cpu_ms = 300000
+
 [vars]
 ENVIRONMENT = "development"
 SEND_URL = "http://localhost:6010"

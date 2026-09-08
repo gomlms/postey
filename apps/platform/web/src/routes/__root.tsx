@@ -18,6 +18,7 @@ import {
 import { api } from '@/lib/api';
 import { Skeleton } from '@/lib/ui';
 import { AccountMenu } from '@/lib/account-menu';
+import { useInboxLive } from '@/lib/live';
 import { updateUrl, useInstanceConfig, useLatestVersion } from '@/lib/instance';
 
 export const Route = createRootRoute({
@@ -205,6 +206,9 @@ function RootLayout(): ReactElement {
     staleTime: 30_000,
     retry: false,
   });
+
+  // Live inbox updates once signed in (no-op on instances without the hub).
+  useInboxLive(Boolean(me.data));
 
   const inboxUnread =
     addresses.data?.reduce((sum, a) => sum + Number(a.unread_count || 0), 0) ?? 0;

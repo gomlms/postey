@@ -4,18 +4,18 @@ import { z } from 'zod';
 
 export function newId(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12));
-  return `${prefix}_${[...bytes].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+  return `${prefix}_${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 export function randomHex(bytes: number): string {
   return [...crypto.getRandomValues(new Uint8Array(bytes))]
-    .map(b => b.toString(16).padStart(2, '0'))
+    .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 }
 
 export async function sha256Hex(input: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /* ── send API (Resend-compatible surface) ────────────────────────── */
@@ -85,7 +85,7 @@ export function parseAddress(input: z.infer<typeof addressInput>): ParsedAddress
 
 export function toList(value: string | string[] | undefined): string[] {
   if (!value) return [];
-  return (Array.isArray(value) ? value : [value]).map(v => v.toLowerCase());
+  return (Array.isArray(value) ? value : [value]).map((v) => v.toLowerCase());
 }
 
 export function base64ToBytes(b64: string): Uint8Array {
@@ -200,7 +200,9 @@ export function replyThreadHeaders(inbound: {
   // Keep the root and the most recent links if a thread runs absurdly long.
   const refs = chain.length > 30 ? [chain[0], ...chain.slice(-29)] : chain;
   return {
-    ...(inbound.message_id_header ? { 'In-Reply-To': angle(inbound.message_id_header.trim()) } : {}),
+    ...(inbound.message_id_header
+      ? { 'In-Reply-To': angle(inbound.message_id_header.trim()) }
+      : {}),
     References: refs.join(' '),
   };
 }
@@ -239,6 +241,42 @@ export async function signWebhook(secret: string, body: string): Promise<string>
     ['sign']
   );
   const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body));
-  return `sha256=${[...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+  return `sha256=${[...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
+/* ── live inbox events ───────────────────────────────────────────────
+ * Sent by whoever stores mail (inbound worker, dashboard compose/reply) to
+ * the api worker's InboxHub Durable Object, which fans it out to open
+ * dashboard tabs. The dashboard treats it as a hint to refetch, never as
+ * data. */
+export interface InboxLiveEvent {
+  type: 'inbox.message';
+  id: string;
+  address_id: string;
+  thread_id: string;
+}
+
+/** Structural view of a DurableObjectNamespace, so this package needs no
+ *  workers-types dependency. */
+export interface InboxHubNamespace<Id = unknown> {
+  idFromName(name: string): Id;
+  get(id: Id): { fetch(url: string, init?: RequestInit): Promise<Response> };
+}
+
+/** Best-effort: a hub that is missing (instance not yet updated) or down
+ *  never affects storing the mail itself. */
+export async function notifyInboxHub<Id>(
+  hub: InboxHubNamespace<Id> | undefined,
+  event: InboxLiveEvent
+): Promise<void> {
+  if (!hub) return;
+  try {
+    await hub.get(hub.idFromName('inbox')).fetch('https://inbox-hub/notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(event),
+    });
+  } catch (err) {
+    console.error('inbox hub notify failed:', err);
+  }
+}
