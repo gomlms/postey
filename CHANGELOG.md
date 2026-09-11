@@ -6,6 +6,11 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Changed
+
+- Activating a domain now proves it is onboarded in this instance's Cloudflare account: once the DNS records are found, Postey sends one email from `postey-verify@<domain>` to the signed-in user, and only Cloudflare accepting that send turns sending on. No token is involved; the send binding only accepts domains onboarded to the account that owns it. A refused send is shown in the wizard's Sending step with a Try again button, and Unarchive goes through the same check.
+- The DNS gate for sending now requires the cf-bounce DKIM key rather than SPF or DKIM. A wildcard SPF record at the apex (`*.example.com TXT "v=spf1 ~all"`, a common anti-spoofing setup) answers for `cf-bounce` too and used to activate domains nobody onboarded; a wildcard cannot produce a DKIM key.
+
 ## 0.0.48 - 2026-09-11
 
 ### Added

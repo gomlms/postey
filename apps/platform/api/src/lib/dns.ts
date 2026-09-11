@@ -49,11 +49,16 @@ export async function sendingDnsChecks(domain: string): Promise<SendingDnsChecks
   return { spf, dkim, mx };
 }
 
-/** Onboarded = a content-verified SPF or DKIM record exists on cf-bounce.
- *  The MX check alone is not sufficient (wildcard MX would satisfy it). */
+/** Onboarded = the content-verified DKIM key exists on cf-bounce._domainkey.
+ *  SPF is not enough on its own: a wildcard TXT at the apex ("v=spf1 ~all"
+ *  on *.example.com, a common anti-spoofing setup - test.com has one)
+ *  answers for cf-bounce too and used to activate domains nobody onboarded.
+ *  A wildcard cannot produce a DKIM key. This still only proves that SOME
+ *  Cloudflare account onboarded the domain; lib/sending-verify.ts proves it
+ *  is this one. */
 export async function sendingDnsReady(domain: string): Promise<boolean> {
-  const { spf, dkim } = await sendingDnsChecks(domain);
-  return spf || dkim;
+  const { dkim } = await sendingDnsChecks(domain);
+  return dkim;
 }
 
 export interface RoutingDnsChecks {

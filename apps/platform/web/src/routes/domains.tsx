@@ -54,6 +54,8 @@ interface DomainRow {
   dns_ready: boolean | null;
   /** Receiving probe, from the list join - no DNS lookup involved. */
   probe: { status: 'none' | 'pending' | 'verified'; sent_at?: number; received_at?: number };
+  /** Last verification send (proves the domain is onboarded in this account). */
+  verify: { at: number; ok: boolean; to: string; error?: string } | null;
 }
 
 const CF_SENDING = 'https://dash.cloudflare.com/?to=/:account/email-service/sending';
@@ -302,15 +304,17 @@ function UseStep({
   onChange: (on: boolean) => void;
   onContinue: () => void;
 }): ReactElement {
+  // Both tiles read the same way: green switch = on. The selected tile is
+  // the raised one; the accent stays for actions, not for state.
   const opt = (sel: boolean): string =>
     `flex w-full items-start gap-3 rounded-[12px] border px-3.5 py-3 text-left transition ${
-      sel ? 'border-accent bg-card shadow-[0_0_0_2px_rgba(255,77,109,0.15)]' : 'border-line-soft bg-paper'
+      sel ? 'border-line bg-card' : 'border-line-soft bg-paper'
     }`;
   const toggle = (on: boolean, locked: boolean): ReactElement => (
     <span
       aria-hidden
       className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full transition ${
-        locked ? 'bg-ok' : on ? 'bg-accent' : 'bg-line'
+        on || locked ? 'bg-ok' : 'bg-line'
       }`}
     >
       <span
@@ -392,8 +396,19 @@ function SendingStep({
   });
   const c = checks.data;
   const found = c ? [c.spf, c.dkim, c.mx].filter(Boolean).length : null;
-  const dnsReady = active || (c ? c.spf || c.dkim : false);
+  // DKIM is the record a wildcard cannot fake; it is what the server gates on.
+  const dnsReady = active || (c?.dkim ?? false);
   const onboarded = active || (found ?? 0) > 0;
+  const refused = !active && d.verify !== null && !d.verify.ok;
+  const retry = useMutation({
+    mutationFn: async () => {
+      await api.post(`/api/domains/${d.id}/activate`);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['domains'] });
+      void qc.invalidateQueries({ queryKey: ['counts'] });
+    },
+  });
 
   // The list activates a pending domain the moment it sees the records;
   // refetch it as soon as this step sees them.
@@ -456,39 +471,70 @@ function SendingStep({
         <Step
           n={3}
           state={active ? 'done' : dnsReady ? 'todo' : 'wait'}
-          title={active ? 'Sending is on' : 'Sending turns on'}
+          title={
+            active
+              ? 'Sending is on'
+              : refused
+                ? 'Cloudflare refused a test send'
+                : 'Cloudflare accepts a test send'
+          }
           hint={
             active ? (
               <>
+                {d.verify?.ok && !d.verify.error ? (
+                  <>
+                    Proven by an email from{' '}
+                    <span className="font-mono text-ink">postey-verify@{d.name}</span> to{' '}
+                    <span className="font-mono text-ink">{d.verify.to}</span>.{' '}
+                  </>
+                ) : null}
                 Default from:{' '}
                 <span className="font-mono text-ink">{d.default_from ?? 'not set'}</span>
               </>
+            ) : refused ? (
+              <>
+                The records exist, but this instance's account could not send from {d.name}
+                {d.verify?.error ? ` (${d.verify.error})` : ''}. That usually means the domain is
+                onboarded in a different Cloudflare account. Onboard it in this one, then try
+                again.
+              </>
             ) : dnsReady ? (
-              'Records found - turning on…'
+              'Records found. Postey sends one email from this domain to you; if Cloudflare accepts it, the domain is onboarded in this account and sending turns on.'
             ) : (
-              'Happens by itself once the records are found. No button.'
+              'Once the records are found, Postey sends one email from this domain to you. Cloudflare accepting it proves the domain is onboarded in this account. No button.'
             )
           }
-          right={active && d.onboarded_at ? fmtWhen(d.onboarded_at) : undefined}
+          right={active && d.onboarded_at ? fmtWhen(d.onboarded_at) : refused ? 'refused' : undefined}
           rightOk={active}
-        />
+        >
+          {refused && (
+            <Button variant="ghost" onClick={() => retry.mutate()} disabled={retry.isPending}>
+              {retry.isPending ? 'Sending…' : 'Try again'}
+            </Button>
+          )}
+        </Step>
       </StepList>
+      <ErrorNote error={retry.error} />
       <Foot
         note={
           active
             ? 'To stop sending, archive the domain from the row.'
-            : 'You can leave this step. Postey keeps checking and turns sending on when the records appear, usually within minutes.'
+            : refused
+              ? 'Sending stays off until a test send is accepted. Onboard the domain in this account, then Try again.'
+              : 'You can leave this step. Postey keeps checking and turns sending on when the records appear, usually within minutes.'
         }
       >
         {!active && (
           <>
-            <Button
-              variant="ghost"
-              onClick={() => void qc.invalidateQueries({ queryKey: ['domain-checks', d.id] })}
-              disabled={checks.isFetching}
-            >
-              {checks.isFetching ? 'Checking…' : 'Re-check DNS'}
-            </Button>
+            {!dnsReady && (
+              <Button
+                variant="ghost"
+                onClick={() => void qc.invalidateQueries({ queryKey: ['domain-checks', d.id] })}
+                disabled={checks.isFetching}
+              >
+                {checks.isFetching ? 'Checking…' : 'Re-check DNS'}
+              </Button>
+            )}
             <Button variant="ghost" onClick={onSkip}>
               Skip for now
             </Button>
