@@ -15,6 +15,7 @@ import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as KeysRouteImport } from './routes/keys'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
+import { Route as SendingRouteImport } from './routes/sending'
 import { Route as SuppressionsRouteImport } from './routes/suppressions'
 import { Route as TemplatesRouteImport } from './routes/templates'
 import { Route as WebhooksRouteImport } from './routes/webhooks'
@@ -51,6 +52,11 @@ const McpRoute = McpRouteImport.update({
   path: '/mcp',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SendingRoute = SendingRouteImport.update({
+  id: '/sending',
+  path: '/sending',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SuppressionsRoute = SuppressionsRouteImport.update({
   id: '/suppressions',
   path: '/suppressions',
@@ -84,6 +90,7 @@ export interface FileRoutesByFullPath {
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
+  '/sending': typeof SendingRoute
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
@@ -97,6 +104,7 @@ export interface FileRoutesByTo {
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
+  '/sending': typeof SendingRoute
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
@@ -111,6 +119,7 @@ export interface FileRoutesById {
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
+  '/sending': typeof SendingRoute
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
@@ -126,6 +135,7 @@ export interface FileRouteTypes {
     | '/keys'
     | '/login'
     | '/mcp'
+    | '/sending'
     | '/suppressions'
     | '/templates'
     | '/webhooks'
@@ -139,6 +149,7 @@ export interface FileRouteTypes {
     | '/keys'
     | '/login'
     | '/mcp'
+    | '/sending'
     | '/suppressions'
     | '/templates'
     | '/webhooks'
@@ -152,6 +163,7 @@ export interface FileRouteTypes {
     | '/keys'
     | '/login'
     | '/mcp'
+    | '/sending'
     | '/suppressions'
     | '/templates'
     | '/webhooks'
@@ -166,6 +178,7 @@ export interface RootRouteChildren {
   KeysRoute: typeof KeysRoute
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRoute
+  SendingRoute: typeof SendingRoute
   SuppressionsRoute: typeof SuppressionsRoute
   TemplatesRoute: typeof TemplatesRoute
   WebhooksRoute: typeof WebhooksRoute
@@ -217,6 +230,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof McpRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/sending': {
+      id: '/sending'
+      path: '/sending'
+      fullPath: '/sending'
+      preLoaderRoute: typeof SendingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/suppressions': {
       id: '/suppressions'
       path: '/suppressions'
@@ -262,6 +282,7 @@ const rootRouteChildren: RootRouteChildren = {
   KeysRoute: KeysRoute,
   LoginRoute: LoginRoute,
   McpRoute: McpRoute,
+  SendingRoute: SendingRoute,
   SuppressionsRoute: SuppressionsRoute,
   TemplatesRoute: TemplatesRoute,
   WebhooksRoute: WebhooksRoute,

@@ -13,6 +13,30 @@ const domainName = z
   .max(253)
   .regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/i, 'must be a hostname');
 
+/* ── sidebar counts ──────────────────────────────────────────────── */
+
+/* The sidebar badges. Scalar counts over small tables in one round trip;
+ * deliberately not the overview payload, which scans messages. Each count
+ * matches what its page lists by default: current domains, active keys. */
+app.get('/counts', async c => {
+  const row = await c.env.DB.prepare(
+    `SELECT (SELECT COUNT(*) FROM domains WHERE status != 'archived') AS domains,
+            (SELECT COUNT(*) FROM suppressions) AS suppressions,
+            (SELECT COUNT(*) FROM templates) AS templates,
+            (SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL) AS keys,
+            (SELECT COUNT(*) FROM webhooks) AS webhooks`
+  ).first<{ domains: number; suppressions: number; templates: number; keys: number; webhooks: number }>();
+  return c.json({
+    data: {
+      domains: row?.domains ?? 0,
+      suppressions: row?.suppressions ?? 0,
+      templates: row?.templates ?? 0,
+      keys: row?.keys ?? 0,
+      webhooks: row?.webhooks ?? 0,
+    },
+  });
+});
+
 /* ── domains ─────────────────────────────────────────────────────── */
 
 /* The list carries everything the row needs to colour both capability

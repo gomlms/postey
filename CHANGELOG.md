@@ -6,6 +6,12 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Changed
+
+- Domains is the dashboard's home page. The Overview was a sending dashboard that predates the inbox (send tiles, the emails-per-day chart, recent sends, needs-attention), so it now lives under Sending as its first item, at `/sending`, and only loads when someone goes looking for it rather than on every sign-in. `/` redirects to Domains.
+- Inbox addresses in the sidebar show a pulsing dot for unread mail instead of a count. The list used to count every stored and every unread message per address on each load and on every arrival; it now asks only whether unread mail exists, answered from a new partial index over unread rows, so the cost no longer grows with the inbox. The stored-message total is fetched only when you go to remove an address.
+- The sidebar no longer shows a count next to Emails. That badge was fed by the Overview payload, which counts every message of the last seven days on each dashboard load; with a busy instance the number was both costly and meaningless. Domains, Templates, API keys and Webhooks get counts instead (current domains, all templates, active keys, all webhooks), and the sidebar reads its badges from a new `GET /api/counts` that runs a handful of scalar counts over small tables.
+
 ## 0.0.47 - 2026-09-08
 
 ### Added

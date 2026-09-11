@@ -215,6 +215,7 @@ function McpPage(): ReactElement {
       setName('');
       setDomainId('');
       qc.invalidateQueries({ queryKey: ['keys'] });
+      qc.invalidateQueries({ queryKey: ['counts'] });
     },
   });
   const submitCreate = (e: FormEvent): void => {

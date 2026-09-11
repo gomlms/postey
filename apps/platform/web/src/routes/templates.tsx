@@ -254,6 +254,7 @@ function TemplatesPage(): ReactElement {
       setEditing(null);
       setForm(empty);
       void qc.invalidateQueries({ queryKey: ['templates'] });
+      void qc.invalidateQueries({ queryKey: ['counts'] });
     },
   });
   const remove = useMutation({
@@ -261,6 +262,7 @@ function TemplatesPage(): ReactElement {
     onSuccess: () => {
       setDeleting(null);
       void qc.invalidateQueries({ queryKey: ['templates'] });
+      void qc.invalidateQueries({ queryKey: ['counts'] });
     },
   });
 

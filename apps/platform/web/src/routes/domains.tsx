@@ -525,7 +525,12 @@ function DomainsPage(): ReactElement {
 
   // Mutations stay pending until the table has refetched, so buttons and
   // rows keep their busy state right up to the moment the list changes.
-  const refresh = (): Promise<void> => qc.invalidateQueries({ queryKey: ['domains'] });
+  const refresh = async (): Promise<void> => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['domains'] }),
+      qc.invalidateQueries({ queryKey: ['counts'] }),
+    ]);
+  };
   const add = useMutation({
     mutationFn: async () => {
       const created = await api.post<{ id: string; name: string; status: string }>('/api/domains', {

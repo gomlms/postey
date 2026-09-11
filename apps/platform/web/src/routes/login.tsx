@@ -37,7 +37,7 @@ function LoginPage(): ReactElement {
       });
       const body = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(body.error ?? 'Request failed');
-      window.location.href = '/';
+      window.location.href = '/domains';
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
     } finally {

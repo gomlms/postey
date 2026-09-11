@@ -23,15 +23,32 @@ interface InboxAttachment {
 
 /* ── addresses ───────────────────────────────────────────────────── */
 
+/* The sidebar's address list. `has_unread` is an EXISTS probe into the
+ * partial index of unread rows (0006), so the cost does not grow with the
+ * inbox. No per-address message totals here: they scan every stored
+ * message and only one confirmation dialog wants them (see the :id route). */
 app.get('/inbox/addresses', async c => {
   const rows = await c.env.DB.prepare(
     `SELECT a.id, a.local_part, a.domain_id, d.name AS domain_name, a.created_at,
-            (SELECT COUNT(*) FROM inbox_messages m WHERE m.address_id = a.id) AS message_count,
-            (SELECT COUNT(*) FROM inbox_messages m WHERE m.address_id = a.id AND m.read_at IS NULL) AS unread_count
+            EXISTS (SELECT 1 FROM inbox_messages m WHERE m.address_id = a.id AND m.read_at IS NULL) AS has_unread
      FROM inbox_addresses a JOIN domains d ON d.id = a.domain_id
      ORDER BY d.name, a.local_part`
   ).all();
   return c.json({ data: rows.results });
+});
+
+/** One address with its stored-message total, for the remove confirmation. */
+app.get('/inbox/addresses/:id', async c => {
+  const row = await c.env.DB.prepare(
+    `SELECT a.id, a.local_part, a.domain_id, d.name AS domain_name, a.created_at,
+            (SELECT COUNT(*) FROM inbox_messages m WHERE m.address_id = a.id) AS message_count
+     FROM inbox_addresses a JOIN domains d ON d.id = a.domain_id
+     WHERE a.id = ?`
+  )
+    .bind(c.req.param('id'))
+    .first();
+  if (!row) return c.json({ error: 'Not found' }, 404);
+  return c.json({ data: row });
 });
 
 app.post(

@@ -121,6 +121,12 @@ function InboxPage(): ReactElement {
 
   const [removing, setRemoving] = useState(false);
   const [composing, setComposing] = useState(false);
+  // The stored-message total is only fetched for the remove confirmation.
+  const removeStats = useQuery({
+    queryKey: ['inbox-address', addr],
+    queryFn: () => api.get<{ message_count: number }>(`/api/inbox/addresses/${addr}`),
+    enabled: removing && Boolean(addr),
+  });
   const removeAddress = useMutation({
     mutationFn: () => api.delete(`/api/inbox/addresses/${addr}`),
     onSuccess: () => {
@@ -303,9 +309,12 @@ function InboxPage(): ReactElement {
         >
           <p className="text-[12.5px] leading-relaxed text-ink-soft">
             Mail to this address bounces again with "not monitored", and its{' '}
-            {selectedAddress.message_count} stored message
-            {Number(selectedAddress.message_count) === 1 ? '' : 's'} (bodies included) are deleted.
-            Replies you sent stay in the email log.
+            {removeStats.data
+              ? `${removeStats.data.message_count} stored message${
+                  Number(removeStats.data.message_count) === 1 ? '' : 's'
+                }`
+              : 'stored messages'}{' '}
+            (bodies included) are deleted. Replies you sent stay in the email log.
           </p>
           <ErrorNote error={removeAddress.error} />
         </ConfirmDialog>
@@ -779,6 +788,7 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
       setConfirmSuppress(false);
       void qc.invalidateQueries({ queryKey: ['suppressions'] });
       void qc.invalidateQueries({ queryKey: ['suppression-counts'] });
+      void qc.invalidateQueries({ queryKey: ['counts'] });
       if (undoTimer.current) clearTimeout(undoTimer.current);
       setUndo({ id: res.id, address: d.counterpart ?? '' });
       undoTimer.current = setTimeout(() => setUndo(null), 8000);
@@ -790,6 +800,7 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
       setUndo(null);
       void qc.invalidateQueries({ queryKey: ['suppressions'] });
       void qc.invalidateQueries({ queryKey: ['suppression-counts'] });
+      void qc.invalidateQueries({ queryKey: ['counts'] });
     },
   });
 

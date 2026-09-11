@@ -29,26 +29,25 @@ interface NavItem {
   to: string;
   label: string;
   icon: LucideIcon;
-  /** Key into the overview payload for the little count badge. */
-  countKey?: 'last7d' | 'suppressions';
+  /** Key into the counts payload for the little count badge. */
+  countKey?: 'domains' | 'suppressions' | 'templates' | 'keys' | 'webhooks';
 }
 
-/* One sidebar for both capabilities. Root objects on top, then the two
- * capabilities in the order they get set up - named exactly as the pills on
- * the Domains page name them - then the developer surface both share. */
+/* One sidebar for both capabilities. Domains on top (the home page - the one
+ * object both capabilities hang off), then the two capabilities in the order
+ * they get set up - named exactly as the pills on the Domains page name them
+ * - then the developer surface both share. */
 const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = [
   {
     label: null,
-    items: [
-      { to: '/', label: 'Overview', icon: Gauge },
-      { to: '/domains', label: 'Domains', icon: Globe },
-    ],
+    items: [{ to: '/domains', label: 'Domains', icon: Globe, countKey: 'domains' }],
   },
   {
     label: 'Sending',
     items: [
-      { to: '/emails', label: 'Emails', icon: Send, countKey: 'last7d' },
-      { to: '/templates', label: 'Templates', icon: LayoutTemplate },
+      { to: '/sending', label: 'Overview', icon: Gauge },
+      { to: '/emails', label: 'Emails', icon: Send },
+      { to: '/templates', label: 'Templates', icon: LayoutTemplate, countKey: 'templates' },
       { to: '/suppressions', label: 'Suppressions', icon: ShieldOff, countKey: 'suppressions' },
     ],
   },
@@ -56,8 +55,8 @@ const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = 
   {
     label: 'Integrations',
     items: [
-      { to: '/keys', label: 'API keys', icon: KeyRound },
-      { to: '/webhooks', label: 'Webhooks', icon: Webhook },
+      { to: '/keys', label: 'API keys', icon: KeyRound, countKey: 'keys' },
+      { to: '/webhooks', label: 'Webhooks', icon: Webhook, countKey: 'webhooks' },
       { to: '/mcp', label: 'MCP server', icon: Plug },
     ],
   },
@@ -68,8 +67,8 @@ export interface InboxAddressRow {
   local_part: string;
   domain_id: string;
   domain_name: string;
-  message_count: number;
-  unread_count: number;
+  /** 0 | 1 from SQLite's EXISTS. */
+  has_unread: number;
 }
 
 function UpdatePill(): ReactElement | null {
@@ -96,7 +95,7 @@ function UpdatePill(): ReactElement | null {
 
 function Brand(): ReactElement {
   return (
-    <Link to="/" className="flex items-center gap-2.5 px-5 pb-2 pt-4">
+    <Link to="/domains" className="flex items-center gap-2.5 px-5 pb-2 pt-4">
       <img src="/logo.svg" alt="" className="h-6 w-6" />
       <span className="text-[15px] font-semibold leading-tight tracking-tight text-ink">
         postey<span className="text-accent">.</span>
@@ -107,11 +106,15 @@ function Brand(): ReactElement {
 
 /* ── inbox nav block ─────────────────────────────────────────────── */
 
-const unreadBadge = (n: number): ReactElement | null =>
-  n > 0 ? (
-    <span className="ml-auto rounded-full bg-accent-soft px-1.5 py-px font-mono text-[10px] font-bold text-accent-deep tabular-nums">
-      {n > 99 ? '99+' : n}
-    </span>
+/* A pulsing dot rather than a count: knowing *that* there is unread mail is
+ * one index probe per address, counting it is not. */
+const unreadDot = (has: boolean): ReactElement | null =>
+  has ? (
+    <span
+      className="ml-auto h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent motion-reduce:animate-none"
+      role="img"
+      aria-label="Unread mail"
+    />
   ) : null;
 
 function InboxNav({
@@ -124,7 +127,7 @@ function InboxNav({
 }: {
   active: boolean;
   addr: string | undefined;
-  unread: number;
+  unread: boolean;
   loading: boolean;
   byDomain: Map<string, InboxAddressRow[]>;
   navLink: (active: boolean) => string;
@@ -136,7 +139,7 @@ function InboxNav({
         <Link to="/inbox" className={navLink(allActive)}>
           <Inbox className={`h-4 w-4 ${allActive ? 'text-ink' : 'text-ink-soft/70'}`} />
           All mail
-          {unreadBadge(unread)}
+          {unreadDot(unread)}
         </Link>
       </div>
       {loading && (
@@ -163,7 +166,7 @@ function InboxNav({
                   className={`${navLink(rowActive)} !pl-9`}
                 >
                   <span className="truncate font-mono text-[12px]">{a.local_part}@</span>
-                  {unreadBadge(Number(a.unread_count || 0))}
+                  {unreadDot(Boolean(a.has_unread))}
                 </Link>
               );
             })}
@@ -193,10 +196,14 @@ function RootLayout(): ReactElement {
     queryFn: () => api.get<{ email: string }>('/api/me'),
     retry: false,
   });
-  // Shares the overview cache with the Overview page; feeds the count badges.
-  const overview = useQuery({
-    queryKey: ['overview'],
-    queryFn: () => api.get<{ last7d: number; suppressions: number }>('/api/overview'),
+  // Feeds the count badges: cheap scalar counts over small tables, not the
+  // overview payload (which scans messages). Invalidated by the pages that
+  // mutate the counted objects.
+  const counts = useQuery({
+    queryKey: ['counts'],
+    queryFn: () => api.get<{ domains: number; suppressions: number; templates: number; keys: number; webhooks: number }>(
+        '/api/counts'
+      ),
     staleTime: 60_000,
     retry: false,
   });
@@ -210,8 +217,7 @@ function RootLayout(): ReactElement {
   // Live inbox updates once signed in (no-op on instances without the hub).
   useInboxLive(Boolean(me.data));
 
-  const inboxUnread =
-    addresses.data?.reduce((sum, a) => sum + Number(a.unread_count || 0), 0) ?? 0;
+  const inboxUnread = addresses.data?.some(a => a.has_unread) ?? false;
   const byDomain = new Map<string, InboxAddressRow[]>();
   for (const a of addresses.data ?? []) {
     byDomain.set(a.domain_name, [...(byDomain.get(a.domain_name) ?? []), a]);
@@ -259,8 +265,8 @@ function RootLayout(): ReactElement {
               ) : (
                 <div className="space-y-0.5">
                   {section.items.map(item => {
-                    const active = item.to === '/' ? path === '/' : path.startsWith(item.to);
-                    const count = item.countKey ? overview.data?.[item.countKey] : undefined;
+                    const active = path.startsWith(item.to);
+                    const count = item.countKey ? counts.data?.[item.countKey] : undefined;
                     return (
                       <Link key={item.to} to={item.to} className={navLink(active)}>
                         <item.icon

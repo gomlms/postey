@@ -96,6 +96,7 @@ function SuppressionsPage(): ReactElement {
   const refresh = (): void => {
     void qc.invalidateQueries({ queryKey: ['suppressions'] });
     void qc.invalidateQueries({ queryKey: ['suppression-counts'] });
+    void qc.invalidateQueries({ queryKey: ['counts'] });
   };
   const add = useMutation({
     mutationFn: () =>
@@ -119,6 +120,7 @@ function SuppressionsPage(): ReactElement {
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['suppressions'] }),
         qc.invalidateQueries({ queryKey: ['suppression-counts'] }),
+        qc.invalidateQueries({ queryKey: ['counts'] }),
       ]);
     },
     onSuccess: () => setRemoving(null),

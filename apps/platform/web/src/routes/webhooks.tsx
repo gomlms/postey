@@ -366,7 +366,10 @@ function WebhooksPage(): ReactElement {
 
   const inspecting = hooks.data?.find(h => h.id === inspectingId) ?? null;
 
-  const refresh = (): void => void qc.invalidateQueries({ queryKey: ['webhooks'] });
+  const refresh = (): void => {
+    void qc.invalidateQueries({ queryKey: ['webhooks'] });
+    void qc.invalidateQueries({ queryKey: ['counts'] });
+  };
   const save = useMutation({
     mutationFn: () =>
       editing === 'new'

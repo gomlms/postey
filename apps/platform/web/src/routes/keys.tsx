@@ -186,6 +186,7 @@ function KeysPage(): ReactElement {
       setName('');
       setDomainId('');
       qc.invalidateQueries({ queryKey: ['keys'] });
+      qc.invalidateQueries({ queryKey: ['counts'] });
     },
   });
   const revoke = useMutation({
@@ -193,6 +194,7 @@ function KeysPage(): ReactElement {
     onSuccess: () => {
       setRevoking(null);
       qc.invalidateQueries({ queryKey: ['keys'] });
+      qc.invalidateQueries({ queryKey: ['counts'] });
     },
   });
   const closeCreate = (): void => {
