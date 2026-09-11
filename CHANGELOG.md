@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.48 - 2026-09-11
+
 ### Added
 
 - Domain setup is a wizard. Add a domain and it walks four steps: what the domain should do (sending is always on, the inbox is a choice), sending DNS with live checks while you onboard in Cloudflare, then the inbox path (Email Routing, catch-all, the self-probe, and the first address created right there). Every step can be left and resumed from the pills on the row, and the wizard lives in the URL so a Cloudflare detour or a reload lands on the same step.
