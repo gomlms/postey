@@ -551,6 +551,11 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
         { type: 'plain_text', name: 'ENVIRONMENT', text: 'production' },
         { type: 'plain_text', name: 'SEND_URL', text: sendUrl },
         { type: 'plain_text', name: 'SENDING_DOMAIN', text: ctx.sendingDomain.hostname },
+        // The dashboard's domain setup deep-links into this account's Email
+        // Service pages and names this instance's inbound worker and events
+        // queue in the steps it shows (the instance holds no token).
+        { type: 'plain_text', name: 'CF_ACCOUNT_ID', text: ctx.accountId },
+        { type: 'plain_text', name: 'POSTEY_INSTANCE', text: ctx.instance },
         ...(ctx.artifacts.version
           ? [{ type: 'plain_text', name: 'POSTEY_VERSION', text: ctx.artifacts.version }]
           : []),

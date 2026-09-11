@@ -1,0 +1,306 @@
+/** Domains: the list, adding one, and the server-driven setup behind the
+ *  dashboard's setup checklist (see lib/domain-setup.ts). */
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { zValidator } from '@hono/zod-validator';
+import { newId } from '@postey/shared';
+import { sendingDnsChecks, sendingDnsReady, zoneFacts } from '../lib/dns';
+import {
+  advance,
+  DOMAIN_SELECT,
+  LOCAL_PART,
+  RESERVED_LOCAL_PARTS,
+  setupKey,
+  toView,
+  writeSetup,
+  type DomainView,
+} from '../lib/domain-setup';
+import { probeKey } from '../lib/probe';
+import { verifyKey, verifySendingByMail } from '../lib/sending-verify';
+import type { Bindings, Variables } from '../types';
+
+const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+const domainName = z
+  .string()
+  .max(253)
+  .regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/i, 'must be a hostname');
+
+const localPart = z
+  .string()
+  .regex(LOCAL_PART, 'Invalid address')
+  .refine(s => !RESERVED_LOCAL_PARTS.test(s), 'That address is reserved by Postey');
+
+type Ctx = { env: Bindings };
+
+async function loadRows(c: Ctx, id?: string): Promise<DomainView[]> {
+  const stmt = id
+    ? c.env.DB.prepare(`${DOMAIN_SELECT} WHERE d.id = ?`).bind(id)
+    : c.env.DB.prepare(`${DOMAIN_SELECT} ORDER BY d.created_at`);
+  const rows = await stmt.all<Parameters<typeof toView>[0]>();
+  return rows.results.map(toView);
+}
+
+/* Fill in the zone a domain lives in (public DNS, capped per call) and reuse
+ * a zone_id Postey already knows for that zone - the deploy wizard stamps
+ * one for the first domain, and subdomains of it share it. Both feed the
+ * checklist's deep links into the right zone's Email Routing tabs. */
+async function fillZones(c: Ctx, views: DomainView[]): Promise<void> {
+  for (const v of views.filter(v => !v.zone_name && v.status !== 'archived').slice(0, 5)) {
+    const facts = await zoneFacts(v.name);
+    if (!facts) continue;
+    v.zone_name = facts.zone;
+    await c.env.DB.prepare('UPDATE domains SET zone_name = ? WHERE id = ?').bind(facts.zone, v.id).run();
+  }
+  const known = new Map<string, string>();
+  for (const v of views) if (v.zone_name && v.zone_id) known.set(v.zone_name, v.zone_id);
+  for (const v of views) {
+    const zoneId = v.zone_name && !v.zone_id ? known.get(v.zone_name) : undefined;
+    if (!zoneId) continue;
+    v.zone_id = zoneId;
+    await c.env.DB.prepare('UPDATE domains SET zone_id = ? WHERE id = ? AND zone_id IS NULL')
+      .bind(zoneId, v.id)
+      .run();
+  }
+}
+
+/* The list carries everything a row needs: capability state, and for
+ * domains still being set up, how far along they are. Loading it also
+ * advances every domain in setup (capped), so progress continues whenever
+ * the dashboard is open, with or without the checklist. */
+app.get('/domains', async c => {
+  const views = await loadRows(c);
+  await fillZones(c, views);
+  const email = c.get('user')?.email;
+  await Promise.all(
+    views
+      .filter(v => v.in_setup)
+      .slice(0, 10)
+      .map(v => advance(c.env, v, { userEmail: email }))
+  );
+  return c.json({ data: views });
+});
+
+/** What public DNS says about a name, while it is being typed. */
+app.get('/domains/inspect', async c => {
+  const parsed = domainName.safeParse(c.req.query('name') ?? '');
+  if (!parsed.success) return c.json({ error: 'must be a hostname' }, 422);
+  const name = parsed.data.toLowerCase();
+  const [facts, existing] = await Promise.all([
+    zoneFacts(name),
+    c.env.DB.prepare('SELECT id FROM domains WHERE name = ?').bind(name).first<{ id: string }>(),
+  ]);
+  return c.json({
+    data: {
+      name,
+      zone: facts?.zone ?? null,
+      is_subdomain: facts?.isSubdomain ?? null,
+      cloudflare_dns: facts?.cloudflareDns ?? null,
+      apex_routing: facts?.apexRouting ?? null,
+      existing_id: existing?.id ?? null,
+    },
+  });
+});
+
+app.post(
+  '/domains',
+  zValidator(
+    'json',
+    z.object({
+      name: domainName,
+      receive: z.boolean().default(false),
+      local_part: localPart.nullable().optional(),
+    })
+  ),
+  async c => {
+    const body = c.req.valid('json');
+    const name = body.name.toLowerCase();
+    const id = newId('dom');
+    const facts = await zoneFacts(name);
+    const zoneId = facts
+      ? await c.env.DB.prepare(
+          'SELECT zone_id FROM domains WHERE zone_name = ? AND zone_id IS NOT NULL LIMIT 1'
+        )
+          .bind(facts.zone)
+          .first<{ zone_id: string }>()
+      : null;
+    try {
+      await c.env.DB.prepare(
+        "INSERT INTO domains (id, name, zone_id, zone_name, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)"
+      )
+        .bind(id, name, zoneId?.zone_id ?? null, facts?.zone ?? null, Date.now())
+        .run();
+    } catch (err) {
+      if (err instanceof Error && /UNIQUE/i.test(err.message)) {
+        return c.json({ error: 'Domain already exists' }, 409);
+      }
+      throw err;
+    }
+    await writeSetup(c.env, id, {
+      receive: body.receive,
+      local_part: body.receive ? (body.local_part?.toLowerCase() ?? null) : null,
+      address_id: null,
+    });
+    return c.json({ data: { id, name, status: 'pending' } });
+  }
+);
+
+/* One domain's setup, for the checklist (polled every few seconds while it
+ * is open). Includes the per-record sending checks and live zone facts, and
+ * advances the domain the same way the list does. */
+app.get('/domains/:id/setup', async c => {
+  const [v] = await loadRows(c, c.req.param('id'));
+  if (!v) return c.json({ error: 'Not found' }, 404);
+  const [checks, facts] = await Promise.all([
+    v.status === 'pending' ? sendingDnsChecks(v.name) : Promise.resolve(null),
+    zoneFacts(v.name),
+  ]);
+  if (facts && facts.zone !== v.zone_name) {
+    v.zone_name = facts.zone;
+    await c.env.DB.prepare('UPDATE domains SET zone_name = ? WHERE id = ?').bind(facts.zone, v.id).run();
+  }
+  if (!v.zone_id && v.zone_name) {
+    const known = await c.env.DB.prepare(
+      'SELECT zone_id FROM domains WHERE zone_name = ? AND zone_id IS NOT NULL LIMIT 1'
+    )
+      .bind(v.zone_name)
+      .first<{ zone_id: string }>();
+    if (known) v.zone_id = known.zone_id;
+  }
+  if (v.status !== 'archived') {
+    await advance(c.env, v, { userEmail: c.get('user')?.email, dkim: checks?.dkim });
+  }
+  return c.json({
+    data: {
+      domain: v,
+      checks,
+      zone: facts
+        ? {
+            zone: facts.zone,
+            is_subdomain: facts.isSubdomain,
+            cloudflare_dns: facts.cloudflareDns,
+            apex_routing: facts.apexRouting,
+          }
+        : null,
+    },
+  });
+});
+
+/** Change what a domain should do: turn receiving on or off, set the address. */
+app.put(
+  '/domains/:id/setup',
+  zValidator('json', z.object({ receive: z.boolean(), local_part: localPart.nullable() })),
+  async c => {
+    const [v] = await loadRows(c, c.req.param('id'));
+    if (!v) return c.json({ error: 'Not found' }, 404);
+    const { receive, local_part } = c.req.valid('json');
+    const local = receive ? (local_part?.toLowerCase() ?? null) : null;
+    await writeSetup(c.env, v.id, {
+      receive,
+      local_part: local,
+      address_id: local && local === v.setup.local_part ? v.setup.address_id : null,
+    });
+    return c.json({ data: { ok: true } });
+  }
+);
+
+// Live per-record onboarding checks.
+app.get('/domains/:id/checks', async c => {
+  const domain = await c.env.DB.prepare('SELECT name FROM domains WHERE id = ?')
+    .bind(c.req.param('id'))
+    .first<{ name: string }>();
+  if (!domain) return c.json({ error: 'Not found' }, 404);
+  return c.json({ data: await sendingDnsChecks(domain.name) });
+});
+
+/* Explicit activation: Unarchive, and "Try again" after a refused
+ * verification send (pending domains are otherwise activated by advance()).
+ * Re-checks DNS, then proves the account with a real send. */
+app.post('/domains/:id/activate', async c => {
+  const domain = await c.env.DB.prepare('SELECT id, name FROM domains WHERE id = ?')
+    .bind(c.req.param('id'))
+    .first<{ id: string; name: string }>();
+  if (!domain) return c.json({ error: 'Not found' }, 404);
+  if (!(await sendingDnsReady(domain.name))) {
+    return c.json(
+      {
+        error:
+          `${domain.name} is not onboarded to Email Sending yet - no cf-bounce DKIM record found. ` +
+          `Onboard it first (Cloudflare dashboard → Email Service → Email Sending → Onboard Domain, ` +
+          `or \`npx wrangler@latest email sending enable ${domain.name}\`), then try again. ` +
+          `DNS can take a few minutes to propagate.`,
+      },
+      409
+    );
+  }
+  const result = await verifySendingByMail(c.env, domain, c.get('user')?.email ?? '');
+  if (!result.ok) {
+    return c.json(
+      {
+        error:
+          `Cloudflare refused a test send from ${domain.name} (${result.error}). ` +
+          `The onboarding records exist, so the domain is most likely onboarded in a different ` +
+          `Cloudflare account than this instance. Onboard it in this account, then try again.`,
+      },
+      409
+    );
+  }
+  await c.env.DB.prepare("UPDATE domains SET status = 'active', onboarded_at = ? WHERE id = ?")
+    .bind(Date.now(), domain.id)
+    .run();
+  return c.json({ data: { ok: true } });
+});
+
+app.put(
+  '/domains/:id',
+  zValidator('json', z.object({ default_from: z.string().max(320).nullable() })),
+  async c => {
+    const { meta } = await c.env.DB.prepare('UPDATE domains SET default_from = ? WHERE id = ?')
+      .bind(c.req.valid('json').default_from, c.req.param('id'))
+      .run();
+    if (!meta.changes) return c.json({ error: 'Not found' }, 404);
+    return c.json({ data: { ok: true } });
+  }
+);
+
+// Archive: keeps the domain and its history but stops sending immediately -
+// the send worker refuses any non-'active' status. Reversible via activate
+// (which re-verifies the onboarding DNS before flipping back on).
+app.post('/domains/:id/archive', async c => {
+  const { meta } = await c.env.DB.prepare(
+    "UPDATE domains SET status = 'archived' WHERE id = ? AND status = 'active'"
+  )
+    .bind(c.req.param('id'))
+    .run();
+  if (!meta.changes) return c.json({ error: 'Domain not found or not active' }, 409);
+  return c.json({ data: { ok: true } });
+});
+
+app.delete('/domains/:id', async c => {
+  const id = c.req.param('id');
+  const used = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM messages WHERE domain_id = ?')
+    .bind(id)
+    .first<{ n: number }>();
+  if ((used?.n ?? 0) > 0) {
+    return c.json({ error: 'Domain has send history; archive it instead' }, 409);
+  }
+  // Detach scoped resources first so the FK references never dangle: scoped
+  // keys are revoked and unscoped, scoped templates become shared, scoped
+  // suppressions go with the domain, and its setup state is forgotten.
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      'UPDATE api_keys SET domain_id = NULL, revoked_at = COALESCE(revoked_at, ?) WHERE domain_id = ?'
+    ).bind(Date.now(), id),
+    c.env.DB.prepare('UPDATE templates SET domain_id = NULL WHERE domain_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM suppressions WHERE domain_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').bind(
+      setupKey(id),
+      verifyKey(id),
+      probeKey(id)
+    ),
+    c.env.DB.prepare('DELETE FROM domains WHERE id = ?').bind(id),
+  ]);
+  return c.json({ data: { ok: true } });
+});
+
+export const domainsRoute = app;

@@ -13,6 +13,10 @@ export type Bindings = {
   SENDING_DOMAIN?: string;
   /** One-time code the first sign-up must present (set by the wizard). */
   CLAIM_TOKEN?: string;
+  /** The Cloudflare account and instance name, stamped by the deploy engine
+   *  (absent on instances deployed before v0.0.50). */
+  CF_ACCOUNT_ID?: string;
+  POSTEY_INSTANCE?: string;
   /** Live inbox updates hub. Absent on instances deployed before v0.0.47. */
   INBOX_HUB?: DurableObjectNamespace;
 };

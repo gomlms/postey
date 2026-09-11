@@ -17,6 +17,7 @@ import {
   verifyPassword,
 } from './lib/auth';
 import { resourcesRoute } from './routes/resources';
+import { domainsRoute } from './routes/domains';
 import { messagesRoute } from './routes/messages';
 import { inboxRoute } from './routes/inbox';
 import { runBackup } from './lib/backup';
@@ -42,6 +43,10 @@ app.get('/api/config', c =>
     sendingDomain: c.env.SENDING_DOMAIN ?? null,
     version: c.env.POSTEY_VERSION ?? null,
     deployInstanceId: c.env.DEPLOY_INSTANCE_ID ?? null,
+    /* Stamped by the deploy engine so setup links land on the right
+     * Cloudflare page and commands name the right resources. */
+    accountId: c.env.CF_ACCOUNT_ID ?? null,
+    instance: c.env.POSTEY_INSTANCE ?? null,
   })
 );
 
@@ -111,7 +116,11 @@ app.get('/api/inbox/live', c => {
   return stub.fetch(new Request('https://inbox-hub/connect', c.req.raw));
 });
 
-const routes = app.route('/api', messagesRoute).route('/api', resourcesRoute).route('/api', inboxRoute);
+const routes = app
+  .route('/api', messagesRoute)
+  .route('/api', domainsRoute)
+  .route('/api', resourcesRoute)
+  .route('/api', inboxRoute);
 
 /* Unmatched non-API paths are SPA routes: serve the assets fallback. */
 app.notFound(c => {

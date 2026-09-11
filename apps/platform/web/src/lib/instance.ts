@@ -12,6 +12,9 @@ export interface InstanceConfig {
   sendingDomain: string | null;
   version: string | null;
   deployInstanceId: string | null;
+  /** Cloudflare account and instance name (wizard-deployed, v0.0.50+). */
+  accountId?: string | null;
+  instance?: string | null;
 }
 
 const HOME = 'https://postey.app';

@@ -6,6 +6,18 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Added
+
+- Domain setup is one screen and one checklist. Add a domain with the first address you want (support@, say), and Postey reads public DNS as you type: whether it's a subdomain, whether its zone is on Cloudflare DNS, and whether the zone's catch-all is already in use. The checklist then lists every Cloudflare task for one visit, written for that domain's shape, and ticks each one by itself.
+- Setup runs on the server. Once DKIM appears the account-proving send goes out, once Email Routing's MX appears the receiving probe goes out (again when you come back to the tab, at most every five minutes otherwise), and once the probe lands the address is created. Closing the checklist changes nothing; the row shows how far along it is and what it is waiting on.
+- A copyable command subscribes each domain to delivery events. Cloudflare scopes these subscriptions to one sending domain, and the deploy wizard only ever subscribed the first, so domains added later never showed delivered or bounced.
+
+### Changed
+
+- The setup steps follow Cloudflare's current Email Service dashboard. Email Routing for a subdomain is added under the apex zone's Settings, Subdomains, not through Onboard Domain; the catch-all is one per zone and shared with the apex, which the steps now say; and CLI shortcuts use `npx wrangler@latest`, since older wranglers have no email commands.
+- Links into Cloudflare land on the right page: this instance's account, and for zones Postey knows, the exact Settings or Routing rules tab. The old routing link opened a legacy zone picker. Needs an update from postey.app, which now tells each instance its account ID and name.
+- DNS checks match Cloudflare's actual records: the sending SPF must include `_spf.mx.cloudflare.net`, MX records must point at `mx.cloudflare.net`, and a DKIM record must carry a real key. A wildcard null key (`*._domainkey TXT "v=DKIM1; p="`, which example.com publishes) used to count as onboarded.
+
 ## 0.0.49 - 2026-09-11
 
 ### Changed
