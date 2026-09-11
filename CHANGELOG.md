@@ -6,8 +6,13 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Added
+
+- Domain setup is a wizard. Add a domain and it walks four steps: what the domain should do (sending is always on, the inbox is a choice), sending DNS with live checks while you onboard in Cloudflare, then the inbox path (Email Routing, catch-all, the self-probe, and the first address created right there). Every step can be left and resumed from the pills on the row, and the wizard lives in the URL so a Cloudflare detour or a reload lands on the same step.
+
 ### Changed
 
+- No more "Verify & activate". A pending domain turns active by itself the first time the domains list sees Cloudflare's onboarding records; the button only ever re-ran that same check. Unarchive keeps its own confirmation.
 - Domains is the dashboard's home page. The Overview was a sending dashboard that predates the inbox (send tiles, the emails-per-day chart, recent sends, needs-attention), so it now lives under Sending as its first item, at `/sending`, and only loads when someone goes looking for it rather than on every sign-in. `/` redirects to Domains.
 - Inbox addresses in the sidebar show a pulsing dot for unread mail instead of a count. The list used to count every stored and every unread message per address on each load and on every arrival; it now asks only whether unread mail exists, answered from a new partial index over unread rows, so the cost no longer grows with the inbox. The stored-message total is fetched only when you go to remove an address.
 - The sidebar no longer shows a count next to Emails. That badge was fed by the Overview payload, which counts every message of the last seven days on each dashboard load; with a busy instance the number was both costly and meaningless. Domains, Templates, API keys and Webhooks get counts instead (current domains, all templates, active keys, all webhooks), and the sidebar reads its badges from a new `GET /api/counts` that runs a handful of scalar counts over small tables.

@@ -55,10 +55,29 @@ app.get('/domains', async c => {
      LEFT JOIN settings s ON s.key = 'receiving_probe:' || d.id
      ORDER BY d.created_at`
   ).all<Record<string, unknown> & { name: string; status: string; probe_json: string | null }>();
-  // Live onboarding readiness for non-active domains (capped; DoH is cheap).
-  const pending = rows.results.filter(d => d.status !== 'active').slice(0, 10);
+  // Live onboarding readiness for pending domains (capped; DoH is cheap).
+  const pending = rows.results.filter(d => d.status === 'pending').slice(0, 10);
   const readiness = await Promise.all(pending.map(d => sendingDnsReady(d.name)));
   const readyByName = new Map(pending.map((d, i) => [d.name, readiness[i]]));
+  /* A pending domain whose onboarding records exist is active - there is no
+   * button to press. Activation used to be a manual "Verify & activate" that
+   * re-ran this same check; now the list flips the row the first time it
+   * sees the records, and the setup wizard's "skip for now" is honest. */
+  const now = Date.now();
+  const activated = pending.filter((_, i) => readiness[i]);
+  if (activated.length) {
+    await c.env.DB.batch(
+      activated.map(d =>
+        c.env.DB.prepare(
+          "UPDATE domains SET status = 'active', onboarded_at = ? WHERE id = ? AND status = 'pending'"
+        ).bind(now, d.id as string)
+      )
+    );
+    for (const d of activated) {
+      d.status = 'active';
+      d.onboarded_at = now;
+    }
+  }
   return c.json({
     data: rows.results.map(({ probe_json, ...d }) => {
       let probe: { status: 'none' | 'pending' | 'verified'; sent_at?: number; received_at?: number } = {
@@ -110,6 +129,8 @@ app.get('/domains/:id/checks', async c => {
   return c.json({ data: await sendingDnsChecks(domain.name) });
 });
 
+/* Explicit activation is now only the unarchive path (the list auto-activates
+ * pending domains). It still re-verifies the onboarding records. */
 app.post('/domains/:id/activate', async c => {
   const domain = await c.env.DB.prepare('SELECT id, name FROM domains WHERE id = ?')
     .bind(c.req.param('id'))
