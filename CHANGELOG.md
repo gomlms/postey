@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.50 - 2026-09-11
+
 ### Added
 
 - Domain setup is one screen and one checklist. Add a domain with the first address you want (support@, say), and Postey reads public DNS as you type: whether it's a subdomain, whether its zone is on Cloudflare DNS, and whether the zone's catch-all is already in use. The checklist then lists every Cloudflare task for one visit, written for that domain's shape, and ticks each one by itself.
