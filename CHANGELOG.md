@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.51 - 2026-09-24
+
 ### Changed
 
 - Each domain has its own page with two cards, Sending and Receiving. Each card lists only the steps you do in Cloudflare, and Postey's automatic checks (DKIM found, test email accepted, MX found, mail arrived) sit under the step they prove. The same page shows setup and, afterwards, how the domain runs. It replaces the setup checklist and the summary dialog.
