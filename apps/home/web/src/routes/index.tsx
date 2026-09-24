@@ -1,5 +1,6 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
+import { Play, X } from 'lucide-react';
 import { SiteChrome } from '../site/chrome';
 
 export const Route = createFileRoute('/')({
@@ -167,9 +168,62 @@ function Terminal({
 
 /* --------------------------------- page ---------------------------------- */
 
+/** The 90-second launch film (launch-film/ in the repo), played in a modal. */
+function FilmModal({ onClose }: { onClose: () => void }): ReactElement {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [onClose]);
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Postey film"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/80 p-4 backdrop-blur-sm sm:p-8"
+      onClick={onClose}
+    >
+      <div
+        className="relative w-full max-w-[1100px] overflow-hidden rounded-2xl bg-black shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/50 text-white transition-colors hover:bg-black/70"
+        >
+          <X className="h-4 w-4" />
+        </button>
+        <video
+          src="/postey-film.mp4"
+          poster="/postey-film-poster.jpg"
+          controls
+          autoPlay
+          playsInline
+          className="aspect-video w-full"
+        />
+      </div>
+    </div>
+  );
+}
+
 function Landing(): ReactElement {
+  const [filmOpen, setFilmOpen] = useState(false);
+  const openFilm = (): void => {
+    setFilmOpen(true);
+    (window as unknown as { traks?: (...a: unknown[]) => void }).traks?.('film_play');
+  };
   return (
     <SiteChrome>
+      {filmOpen && <FilmModal onClose={() => setFilmOpen(false)} />}
       <main>
         {/* Hero */}
         <section className="px-5 pb-24 pt-20 text-center sm:pt-28">
@@ -198,12 +252,15 @@ function Landing(): ReactElement {
                   →
                 </span>
               </a>
-              <a
-                href="#send"
-                className="rounded-[10px] border border-line bg-white px-7 py-3.5 text-[17px] font-medium text-ink transition hover:bg-paper-deep/40"
+              <button
+                type="button"
+                onClick={openFilm}
+                className="inline-flex items-center gap-2.5 rounded-[10px] border border-line bg-white px-7 py-3.5 text-[17px] font-medium text-ink transition hover:bg-paper-deep/40"
               >
-                Read the story
-              </a>
+                <Play className="h-4 w-4 fill-current text-accent" />
+                Watch the film
+                <span className="font-mono text-xs text-ink-soft">1:30</span>
+              </button>
             </div>
             <p className="mt-6 font-mono text-xs text-ink-soft">
               $5/mo Workers plan · 3,000 emails included · then $0.35 per 1,000
