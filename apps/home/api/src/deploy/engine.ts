@@ -101,10 +101,10 @@ function makeApi(ctx: { apiToken: string }): Cf {
     const errors: { code: number; message: string }[] = data?.errors ?? [
       { code: res.status, message: res.statusText },
     ];
-    if (errors.some(e => tolerate.includes(e.code))) return { tolerated: errors[0].code };
-    const err = new Error(errors.map(e => `[${e.code}] ${e.message}`).join('; ')) as CfError;
+    if (errors.some((e) => tolerate.includes(e.code))) return { tolerated: errors[0].code };
+    const err = new Error(errors.map((e) => `[${e.code}] ${e.message}`).join('; ')) as CfError;
     err.status = res.status;
-    err.codes = errors.map(e => e.code);
+    err.codes = errors.map((e) => e.code);
     throw err;
   };
 }
@@ -138,7 +138,7 @@ async function step<T>(
   }
 }
 
-const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 function base64(bytes: Uint8Array): string {
   let bin = '';
@@ -208,9 +208,9 @@ async function applyMigrations(ctx: EngineCtx, cf: Cf, d1Id: string): Promise<vo
       // together, so a failure leaves no half-applied migration behind.
       const statements = sql
         .split('--> statement-breakpoint')
-        .map(stmt => stmt.trim())
+        .map((stmt) => stmt.trim())
         .filter(Boolean)
-        .map(stmt => (stmt.endsWith(';') ? stmt : `${stmt};`));
+        .map((stmt) => (stmt.endsWith(';') ? stmt : `${stmt};`));
       statements.push(
         `INSERT INTO d1_migrations (name) VALUES ('${m.name.replaceAll("'", "''")}');`
       );
@@ -258,7 +258,7 @@ async function ensureQueue(
           queue_id: string;
           queue_name: string;
         }[];
-        const hit = rows.find(q => q.queue_name === queueName);
+        const hit = rows.find((q) => q.queue_name === queueName);
         if (hit) return hit.queue_id;
         if (rows.length < 100) break;
         page++;
@@ -291,7 +291,7 @@ async function attachConsumer(
     script?: string;
     script_name?: string;
   }[];
-  if (consumers.some(cn => (cn.script ?? cn.script_name) === scriptName)) return;
+  if (consumers.some((cn) => (cn.script ?? cn.script_name) === scriptName)) return;
   await cf(
     'POST',
     base,
@@ -334,9 +334,19 @@ async function ensureEventSubscription(
 
     const existing = await cf('GET', `${base}?per_page=100`).catch(() => null);
     const list = (Array.isArray(existing) ? existing : (existing?.subscriptions ?? [])) as {
+      id?: string;
       name?: string;
+      destination?: { queue_id?: string };
     }[];
-    if (list.some(s => s.name === name)) return;
+    const found = list.find((s) => s.name === name);
+    // A subscription left by an earlier instance with this name points at a
+    // queue that no longer exists; keeping it would silently lose every
+    // delivery event. Replace it.
+    if (found && (!found.destination?.queue_id || found.destination.queue_id === eventsQueueId))
+      return;
+    if (found?.id) {
+      await cf('DELETE', `${base}/${found.id}`, undefined, { tolerate: [10007, 10000, 1000] });
+    }
 
     try {
       await cf('POST', base, {
@@ -516,12 +526,7 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
     // (delivery is inline now). Best-effort delete on update - any jobs
     // still in it are already stranded; the new worker ignores them.
     await (async () => {
-      const list = await cf('GET', `/accounts/${ctx.accountId}/queues?per_page=100`);
-      const rows = (Array.isArray(list) ? list : (list?.queues ?? [])) as {
-        queue_id: string;
-        queue_name: string;
-      }[];
-      const legacy = rows.find(q => q.queue_name === N.queue);
+      const legacy = (await listQueues(ctx, cf)).find((q) => q.queue_name === N.queue);
       if (legacy) await cf('DELETE', `/accounts/${ctx.accountId}/queues/${legacy.queue_id}`);
     })().catch(() => undefined);
   });
@@ -596,7 +601,6 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
       ],
     });
   });
-
 
   await ensureSecrets(ctx, cf, N);
 
@@ -704,7 +708,7 @@ const sha256Hex = async (s: string | Uint8Array): Promise<string> =>
       )
     ),
   ]
-    .map(b => b.toString(16).padStart(2, '0'))
+    .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 
 const hmacSha256 = async (key: ArrayBuffer | Uint8Array, data: string): Promise<ArrayBuffer> => {
@@ -721,7 +725,7 @@ const hmacSha256 = async (key: ArrayBuffer | Uint8Array, data: string): Promise<
 async function s3KeyId(accountId: string, token: string): Promise<string> {
   for (const url of [`${API}/accounts/${accountId}/tokens/verify`, `${API}/user/tokens/verify`]) {
     const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
-      .then(r => r.json() as Promise<any>) // eslint-disable-line @typescript-eslint/no-explicit-any
+      .then((r) => r.json() as Promise<any>) // eslint-disable-line @typescript-eslint/no-explicit-any
       .catch(() => null);
     if (res?.success && res.result?.status === 'active') return res.result.id as string;
   }
@@ -769,7 +773,7 @@ export async function emptyBucket(
     key = await hmacSha256(key, 's3');
     key = await hmacSha256(key, 'aws4_request');
     const signature = [...new Uint8Array(await hmacSha256(key, sts))]
-      .map(b => b.toString(16).padStart(2, '0'))
+      .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
     return fetch(`https://${host}${canonicalPath}${query ? `?${query}` : ''}`, {
       method,
@@ -797,12 +801,12 @@ export async function emptyBucket(
     const listRes = await signedFetch('GET', `/${bucket}/`, 'list-type=2', '');
     if (listRes.status === 404) return total;
     if (!listRes.ok) throw new Error(`bucket list failed (${listRes.status})`);
-    const keys = [...(await listRes.text()).matchAll(/<Key>([^<]+)<\/Key>/g)].map(m =>
+    const keys = [...(await listRes.text()).matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) =>
       unescapeXml(m[1])
     );
     if (keys.length === 0) return total;
     const xml = `<?xml version="1.0" encoding="UTF-8"?><Delete>${keys
-      .map(k => `<Object><Key>${escapeXml(k)}</Key></Object>`)
+      .map((k) => `<Object><Key>${escapeXml(k)}</Key></Object>`)
       .join('')}<Quiet>true</Quiet></Delete>`;
     const delRes = await signedFetch('POST', `/${bucket}/`, 'delete=', xml);
     if (!delRes.ok) throw new Error(`bucket purge failed (${delRes.status})`);
@@ -819,12 +823,31 @@ export interface DestroyCtx {
   emptyBucket?: (bucket: string) => Promise<void>;
 }
 
+/** Every queue in the account, across pages. */
+async function listQueues(
+  ctx: { accountId: string },
+  cf: Cf
+): Promise<{ queue_id: string; queue_name: string }[]> {
+  const all: { queue_id: string; queue_name: string }[] = [];
+  for (let page = 1; ; page++) {
+    const list = await cf('GET', `/accounts/${ctx.accountId}/queues?page=${page}&per_page=100`);
+    const rows = (Array.isArray(list) ? list : (list?.queues ?? [])) as {
+      queue_id: string;
+      queue_name: string;
+    }[];
+    all.push(...rows);
+    if (rows.length < 100) return all;
+  }
+}
+
 export interface DestroyResult {
   retainedBucket: string | null;
   retainedReason: string | null;
 }
 
-/** Tear down everything provisionInstance created. Idempotent. */
+/** Tear down everything provisionInstance created. Idempotent: "already
+ *  gone" is tolerated, but any other error fails its step, so the wizard
+ *  never reports a teardown that didn't happen. */
 export async function destroyInstance(ctx: DestroyCtx): Promise<DestroyResult> {
   const cf = makeApi(ctx);
   const N = instanceNames(ctx.instance);
@@ -839,22 +862,47 @@ export async function destroyInstance(ctx: DestroyCtx): Promise<DestroyResult> {
         `/accounts/${ctx.accountId}/workers/scripts/${name}?force=true`,
         undefined,
         { tolerate: gone }
-      ).catch(() => {});
+      );
+    }
+  });
+
+  // Before the queue it delivers to: a subscription left behind would be
+  // reused by a later instance of the same name and lose its events.
+  await step(ctx, 'subscription-teardown', 'Delete delivery-event subscription', async () => {
+    const base = `/accounts/${ctx.accountId}/event_subscriptions/subscriptions`;
+    const name = `${ctx.instance}-email-events`;
+    try {
+      const existing = await cf('GET', `${base}?per_page=100`);
+      const list = (Array.isArray(existing) ? existing : (existing?.subscriptions ?? [])) as {
+        id?: string;
+        name?: string;
+      }[];
+      const hit = list.find((s) => s.name === name);
+      if (hit?.id) await cf('DELETE', `${base}/${hit.id}`, undefined, { tolerate: gone });
+    } catch (err) {
+      // Tokens without event-subscription access can't do this; like the
+      // deploy side, say how to finish by hand rather than block teardown.
+      await ctx.emit({
+        stepId: 'subscription-teardown',
+        label: 'Delete delivery-event subscription',
+        status: 'retry',
+        detail:
+          `Could not delete "${name}" (${err instanceof Error ? err.message.slice(0, 80) : 'error'}). Delete it in Cloudflare: Queues › ${N.eventsQueue} › Subscriptions.`.slice(
+            0,
+            MAX_DETAIL
+          ),
+      });
     }
   });
 
   await step(ctx, 'queue-teardown', 'Delete queues', async () => {
-    const list = await cf('GET', `/accounts/${ctx.accountId}/queues?per_page=100`).catch(() => []);
-    const rows = (Array.isArray(list) ? list : (list?.queues ?? [])) as {
-      queue_id: string;
-      queue_name: string;
-    }[];
+    const rows = await listQueues(ctx, cf);
     for (const name of [N.queue, N.eventsQueue]) {
-      const hit = rows.find(q => q.queue_name === name);
+      const hit = rows.find((q) => q.queue_name === name);
       if (hit) {
         await cf('DELETE', `/accounts/${ctx.accountId}/queues/${hit.queue_id}`, undefined, {
           tolerate: gone,
-        }).catch(() => {});
+        });
       }
     }
   });
@@ -869,9 +917,15 @@ export async function destroyInstance(ctx: DestroyCtx): Promise<DestroyResult> {
         return;
       }
     }
-    await cf('DELETE', `/accounts/${ctx.accountId}/r2/buckets/${N.bucket}`, undefined, {
-      tolerate: gone,
-    }).catch(() => {});
+    try {
+      await cf('DELETE', `/accounts/${ctx.accountId}/r2/buckets/${N.bucket}`, undefined, {
+        tolerate: gone,
+      });
+    } catch (err) {
+      // Most often "bucket not empty". Report it instead of claiming success.
+      retainedBucket = N.bucket;
+      retainedReason = `The bucket could not be deleted: ${err instanceof Error ? err.message : String(err)}`;
+    }
   });
 
   await step(ctx, 'storage-teardown', 'Delete database', async () => {
@@ -880,7 +934,7 @@ export async function destroyInstance(ctx: DestroyCtx): Promise<DestroyResult> {
       `/accounts/${ctx.accountId}/d1/database?name=${N.d1}&per_page=100`
     );
     const db = ((Array.isArray(list) ? list : []) as { uuid: string; name: string }[]).find(
-      d => d.name === N.d1
+      (d) => d.name === N.d1
     );
     if (db) {
       await cf('DELETE', `/accounts/${ctx.accountId}/d1/database/${db.uuid}`, undefined, {

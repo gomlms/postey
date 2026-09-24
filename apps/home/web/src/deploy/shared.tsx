@@ -100,6 +100,7 @@ export const PROVISION_PLAN: { stepId: string; label: string }[] = [
 
 export const DESTROY_PLAN: { stepId: string; label: string }[] = [
   { stepId: 'workers', label: 'Delete workers' },
+  { stepId: 'subscription-teardown', label: 'Delete delivery-event subscription' },
   { stepId: 'queue-teardown', label: 'Delete queues' },
   { stepId: 'bucket-teardown', label: 'Empty and delete bodies bucket' },
   { stepId: 'storage-teardown', label: 'Delete database' },
@@ -127,7 +128,7 @@ export async function createSession(): Promise<string> {
 export function collapseSteps(events: StepEvent[]): StepEvent[] {
   const rows: StepEvent[] = [];
   for (const ev of events) {
-    const existing = rows.findIndex(s => s.stepId === ev.stepId);
+    const existing = rows.findIndex((s) => s.stepId === ev.stepId);
     if (existing >= 0) rows[existing] = ev;
     else rows.push(ev);
   }
@@ -152,7 +153,7 @@ export async function readSse(
     const events = buffer.split('\n\n');
     buffer = events.pop() ?? '';
     for (const raw of events) {
-      const line = raw.split('\n').find(l => l.startsWith('data: '));
+      const line = raw.split('\n').find((l) => l.startsWith('data: '));
       if (!line) continue;
       const payload = JSON.parse(line.slice(6)) as Record<string, unknown>;
       if (payload.type === 'done' || payload.type === 'error') terminal = true;
@@ -202,7 +203,11 @@ export function WizardShell({
       </a>
       <div className="relative">
         <div className="mb-7 flex flex-col items-center">
-          <a href="/" aria-label="Back to postey.app" className="transition-transform hover:scale-105">
+          <a
+            href="/"
+            aria-label="Back to postey.app"
+            className="transition-transform hover:scale-105"
+          >
             <img src="/logo.svg" alt="Postey" className="h-10 w-10" />
           </a>
           <h1 className="display mt-3 font-display text-[27px] text-ink">{title}</h1>
@@ -371,7 +376,11 @@ export function TextField({
   label,
   help,
   ...props
-}: { id: string; label: string; help?: ReactNode } & React.InputHTMLAttributes<HTMLInputElement>): ReactElement {
+}: {
+  id: string;
+  label: string;
+  help?: ReactNode;
+} & React.InputHTMLAttributes<HTMLInputElement>): ReactElement {
   return (
     <div>
       <label htmlFor={id} className="mb-1.5 block text-[12.5px] font-semibold text-ink">
@@ -437,7 +446,7 @@ export function TokenField({
         id={id}
         type="password"
         value={value}
-        onChange={e => onChange(e.target.value)}
+        onChange={(e) => onChange(e.target.value)}
         placeholder="Paste the token here"
         autoComplete="off"
         className={inputClass}
@@ -514,7 +523,9 @@ export function CopyField({
           type="button"
           onClick={copy}
           className={`shrink-0 cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition ${
-            copied ? 'bg-accent-soft text-accent-deep' : 'text-ink-soft hover:bg-paper-deep hover:text-ink'
+            copied
+              ? 'bg-accent-soft text-accent-deep'
+              : 'text-ink-soft hover:bg-paper-deep hover:text-ink'
           }`}
         >
           {copied ? 'Copied ✓' : 'Copy'}
@@ -553,7 +564,7 @@ export function StepList({
   plan?: { stepId: string; label: string }[];
 }): ReactElement {
   const seen = collapseSteps(steps);
-  const byId = new Map(seen.map(s => [s.stepId, s]));
+  const byId = new Map(seen.map((s) => [s.stepId, s]));
   const rows: { stepId: string; label: string; status: RowStatus; detail?: string }[] = [];
   if (plan) {
     for (const p of plan) {
@@ -565,7 +576,7 @@ export function StepList({
       );
     }
     for (const ev of seen) {
-      if (!plan.some(p => p.stepId === ev.stepId)) {
+      if (!plan.some((p) => p.stepId === ev.stepId)) {
         rows.push({ stepId: ev.stepId, label: ev.label, status: ev.status, detail: ev.detail });
       }
     }
@@ -574,7 +585,7 @@ export function StepList({
       rows.push({ stepId: ev.stepId, label: ev.label, status: ev.status, detail: ev.detail });
     }
   }
-  const done = rows.filter(r => r.status === 'ok').length;
+  const done = rows.filter((r) => r.status === 'ok').length;
 
   return (
     <div>
@@ -592,7 +603,7 @@ export function StepList({
         </div>
       )}
       <div className="space-y-0.5">
-        {rows.map(s => (
+        {rows.map((s) => (
           <div key={s.stepId} className="flex items-start gap-2.5 py-1">
             <StepIcon status={s.status} />
             <div className="min-w-0">
@@ -650,13 +661,13 @@ export function SplitShell({
 type RailRow = { stepId: string; label: string; status: StepEvent['status'] | 'pending' };
 
 function railRows(steps: StepEvent[], plan: { stepId: string; label: string }[]): RailRow[] {
-  const byId = new Map(collapseSteps(steps).map(s => [s.stepId, s]));
-  const rows: RailRow[] = plan.map(p => {
+  const byId = new Map(collapseSteps(steps).map((s) => [s.stepId, s]));
+  const rows: RailRow[] = plan.map((p) => {
     const ev = byId.get(p.stepId);
     return { stepId: p.stepId, label: p.label, status: ev?.status ?? 'pending' };
   });
   for (const ev of collapseSteps(steps)) {
-    if (!rows.some(r => r.stepId === ev.stepId)) {
+    if (!rows.some((r) => r.stepId === ev.stepId)) {
       rows.push({ stepId: ev.stepId, label: ev.label, status: ev.status });
     }
   }
@@ -671,7 +682,9 @@ function RailStepIcon({ status }: { status: RailRow['status'] }): ReactElement {
       </span>
     );
   if (status === 'fail')
-    return <span className="h-[15px] w-[15px] shrink-0 rounded-full bg-red-100 ring-1 ring-red-300" />;
+    return (
+      <span className="h-[15px] w-[15px] shrink-0 rounded-full bg-red-100 ring-1 ring-red-300" />
+    );
   if (status === 'start' || status === 'retry')
     return <Loader2 className="h-[15px] w-[15px] shrink-0 animate-spin text-accent" />;
   return <span className="h-[15px] w-[15px] shrink-0 rounded-full border-[1.5px] border-line" />;
@@ -704,7 +717,7 @@ export function WizardRail({
   danger?: boolean;
 }): ReactElement {
   const rows = railRows(steps, plan);
-  const done = rows.filter(r => r.status === 'ok').length;
+  const done = rows.filter((r) => r.status === 'ok').length;
   const started = running || finished;
   return (
     <div>
@@ -734,7 +747,7 @@ export function WizardRail({
         </p>
       )}
       <div>
-        {rows.map(r => (
+        {rows.map((r) => (
           <div
             key={r.stepId}
             className={`flex items-center gap-2.5 py-[3px] text-[12px] ${
@@ -759,7 +772,7 @@ export function WizardRail({
 /** The label of the step currently running (or the last seen one). */
 export function currentStepLabel(steps: StepEvent[]): string {
   const rows = collapseSteps(steps);
-  const live = [...rows].reverse().find(r => r.status === 'start' || r.status === 'retry');
+  const live = [...rows].reverse().find((r) => r.status === 'start' || r.status === 'retry');
   return live?.label ?? (rows.length ? rows[rows.length - 1].label : 'Starting');
 }
 
@@ -801,8 +814,8 @@ export function useConnect(flow: Flow, sessionId: string | undefined): Connect {
 
   useEffect(() => {
     void fetch('/api/config')
-      .then(r => r.json() as Promise<{ oauthEnabled?: boolean }>)
-      .then(cfg => setOauthEnabled(Boolean(cfg.oauthEnabled)))
+      .then((r) => r.json() as Promise<{ oauthEnabled?: boolean }>)
+      .then((cfg) => setOauthEnabled(Boolean(cfg.oauthEnabled)))
       .catch(() => undefined);
   }, []);
 
@@ -823,7 +836,7 @@ export function useConnect(flow: Flow, sessionId: string | undefined): Connect {
       };
       if (res.ok && body.data && body.data.length > 0) {
         setAccounts(body.data);
-        setAccountId(prev => (body.data!.some(a => a.id === prev) ? prev : body.data![0].id));
+        setAccountId((prev) => (body.data!.some((a) => a.id === prev) ? prev : body.data![0].id));
         setInstalls(body.installs ?? []);
         if (body.email) setCfEmail(body.email);
         setTokenStatus('ok');
@@ -970,7 +983,7 @@ export function ConnectSection({
           linkLabel="Create token (pre-filled)"
           linkUrl={INSTALLER_TOKEN_URL}
           value={c.token}
-          onChange={v => {
+          onChange={(v) => {
             c.setToken(v);
             c.setTokenStatus(undefined);
           }}
@@ -984,12 +997,12 @@ export function ConnectSection({
           id="wizard-account"
           label="Cloudflare account"
           value={c.accountId}
-          onChange={e => {
+          onChange={(e) => {
             c.setAccountId(e.target.value);
             onAccountChange?.(e.target.value);
           }}
         >
-          {c.accounts.map(a => (
+          {c.accounts.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name}
             </option>

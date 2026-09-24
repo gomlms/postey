@@ -81,8 +81,9 @@ export async function deliverNow(
     tags_json: args.tagsJson,
   };
 
+  let response: { messageId?: string } | undefined;
   try {
-    const response = await env.EMAIL.send({
+    response = await env.EMAIL.send({
       to: lists.to.length ? lists.to : lists.cc.length ? lists.cc : lists.bcc,
       ...(lists.to.length && lists.cc.length ? { cc: lists.cc } : {}),
       ...(lists.bcc.length && (lists.to.length || lists.cc.length) ? { bcc: lists.bcc } : {}),
@@ -94,25 +95,6 @@ export async function deliverNow(
       ...(args.headers ? { headers: args.headers } : {}),
       ...(args.attachments?.length ? { attachments: args.attachments } : {}),
     });
-
-    // 'sent' = accepted by Cloudflare. The real outcome (delivered / bounced /
-    // complained) arrives asynchronously via the Email Sending event
-    // subscription and is applied in events.ts.
-    const now = Date.now();
-    await env.DB.batch([
-      env.DB.prepare(
-        "UPDATE messages SET status = 'sent', provider_message_id = ?, sent_at = ?, completed_at = ?, error_code = NULL, error_message = NULL WHERE id = ?"
-      ).bind(response?.messageId ?? null, now, now, args.id),
-      env.DB.prepare(
-        "UPDATE message_recipients SET status = 'sent', updated_at = ? WHERE message_id = ? AND status = 'queued'"
-      ).bind(now, args.id),
-      env.DB.prepare(
-        'INSERT INTO quota_usage (day, sent) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET sent = sent + 1'
-      ).bind(day),
-      eventStmt(env, args.id, 'sent', null),
-    ]);
-    await dispatchWebhooks(env, ctx, webhookRow, 'sent');
-    return { kind: 'sent' };
   } catch (raw) {
     const err = raw as Error & { code?: string };
     const code = err.code ?? 'E_UNKNOWN';
@@ -180,6 +162,42 @@ export async function deliverNow(
     await dispatchWebhooks(env, ctx, webhookRow, 'failed');
     return { kind: 'error', http: 502, code, message: err.message };
   }
+
+  /* Cloudflare accepted the mail. From here nothing may report a failure:
+   * a 'failed' status would make the caller's idempotent retry send it
+   * again. Bookkeeping errors are logged and retried once in the
+   * background; the row stays 'sending' meanwhile, which replays as
+   * success rather than resending.
+   *
+   * 'sent' = accepted by Cloudflare. The real outcome (delivered / bounced /
+   * complained) arrives asynchronously via the Email Sending event
+   * subscription and is applied in events.ts. */
+  const now = Date.now();
+  const record = (): Promise<unknown> =>
+    env.DB.batch([
+      env.DB.prepare(
+        "UPDATE messages SET status = 'sent', provider_message_id = ?, sent_at = ?, completed_at = ?, error_code = NULL, error_message = NULL WHERE id = ?"
+      ).bind(response?.messageId ?? null, now, now, args.id),
+      env.DB.prepare(
+        "UPDATE message_recipients SET status = 'sent', updated_at = ? WHERE message_id = ? AND status = 'queued'"
+      ).bind(now, args.id),
+      env.DB.prepare(
+        'INSERT INTO quota_usage (day, sent) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET sent = sent + 1'
+      ).bind(day),
+      eventStmt(env, args.id, 'sent', null),
+    ]);
+  try {
+    await record();
+  } catch (err) {
+    console.error(`send ${args.id}: accepted by Cloudflare, recording failed - retrying`, err);
+    ctx.waitUntil(
+      new Promise((r) => setTimeout(r, 2000))
+        .then(record)
+        .catch((again) => console.error(`send ${args.id}: recording failed twice`, again))
+    );
+  }
+  await dispatchWebhooks(env, ctx, webhookRow, 'sent');
+  return { kind: 'sent' };
 }
 
 function eventStmt(
@@ -219,6 +237,8 @@ async function setStatus(
 
 /* ── outbound webhooks ───────────────────────────────────────────── */
 
+/** Fires matching webhooks in the background. Never throws and never
+ *  delays the caller: the webhook lookup runs inside waitUntil too. */
 export async function dispatchWebhooks(
   env: Bindings,
   ctx: WaitCtx,
@@ -226,14 +246,30 @@ export async function dispatchWebhooks(
   event: EventType,
   extra?: { recipient?: string; detail?: string }
 ): Promise<void> {
+  ctx.waitUntil(
+    runWebhooks(env, ctx, row, event, extra).catch((err) =>
+      console.error(`webhooks for ${row.id} (${event}) failed:`, err)
+    )
+  );
+}
+
+async function runWebhooks(
+  env: Bindings,
+  ctx: WaitCtx,
+  row: { id: string; subject: string; from_email: string; tags_json: string | null },
+  event: EventType,
+  extra?: { recipient?: string; detail?: string }
+): Promise<void> {
   const hooks = (
-    await env.DB.prepare('SELECT id, url, secret, events_json FROM webhooks WHERE enabled = 1').all<{
+    await env.DB.prepare(
+      'SELECT id, url, secret, events_json FROM webhooks WHERE enabled = 1'
+    ).all<{
       id: string;
       url: string;
       secret: string;
       events_json: string;
     }>()
-  ).results.filter(h => {
+  ).results.filter((h) => {
     try {
       const events = JSON.parse(h.events_json) as string[];
       return events.includes(`email.${event}`) || events.includes('*');
@@ -259,7 +295,7 @@ export async function dispatchWebhooks(
 
   ctx.waitUntil(
     Promise.all(
-      hooks.map(async hook => {
+      hooks.map(async (hook) => {
         const eventId = newId('evt');
         let responseCode: number | null = null;
         let ok = false;
@@ -280,12 +316,21 @@ export async function dispatchWebhooks(
           } catch {
             responseCode = null;
           }
-          if (!ok && attempt < 3) await new Promise(r => setTimeout(r, attempt * 2000));
+          if (!ok && attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
         }
         await env.DB.prepare(
           'INSERT INTO webhook_deliveries (id, webhook_id, event_id, event_type, status, attempts, response_code, last_attempt_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         )
-          .bind(newId('whd'), hook.id, eventId, payload.type, ok ? 'delivered' : 'failed', ok ? 1 : 3, responseCode, Date.now())
+          .bind(
+            newId('whd'),
+            hook.id,
+            eventId,
+            payload.type,
+            ok ? 'delivered' : 'failed',
+            ok ? 1 : 3,
+            responseCode,
+            Date.now()
+          )
           .run()
           .catch(() => undefined);
       })

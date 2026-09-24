@@ -30,6 +30,7 @@ interface OverviewData {
   attention: AttentionRow[];
   suppressed7d: number;
   lastBackupAt?: number | null;
+  backupFailed?: string[];
 }
 
 interface RecentRow {
@@ -59,7 +60,15 @@ const firstTo = (toJson: string): string => {
   }
 };
 
-function Stat({ label, value, hint }: { label: string; value: string; hint?: string }): ReactElement {
+function Stat({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+}): ReactElement {
   return (
     <div className="rounded-2xl border border-line-soft bg-card p-5 shadow-[0_1px_2px_rgba(30,25,18,0.04)]">
       <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-soft">{label}</p>
@@ -85,14 +94,14 @@ function topRoundRect(x: number, y: number, w: number, h: number, r: number): st
 }
 
 function DailyChart({ daily }: { daily: { day: string; n: number }[] }): ReactElement {
-  const byDay = new Map(daily.map(d => [d.day, d.n]));
+  const byDay = new Map(daily.map((d) => [d.day, d.n]));
   const days: { key: string; label: string; n: number }[] = [];
   for (let i = 13; i >= 0; i--) {
     const d = new Date(Date.now() - i * 86_400_000);
     const key = d.toISOString().slice(0, 10);
     days.push({ key, label: WEEKDAY[d.getUTCDay()], n: byDay.get(key) ?? 0 });
   }
-  const maxN = Math.max(...days.map(d => d.n));
+  const maxN = Math.max(...days.map((d) => d.n));
   // Round the axis top to a friendly 3-step scale.
   const step = Math.max(1, Math.ceil(Math.max(maxN, 1) / 3));
   const top = step * 3;
@@ -116,7 +125,7 @@ function DailyChart({ daily }: { daily: { day: string; n: number }[] }): ReactEl
       aria-label="Emails per day, last 14 days"
       className="block h-auto w-full"
     >
-      {[0, step, step * 2, top].map(g => (
+      {[0, step, step * 2, top].map((g) => (
         <g key={g}>
           <line x1={padL} x2={W - 8} y1={y(g)} y2={y(g)} stroke="#ece4d6" strokeWidth={1} />
           <text x={padL - 6} y={y(g) + 3} textAnchor="end" fontSize={10} fill="#8a867f">
@@ -247,7 +256,7 @@ function Overview(): ReactElement {
           {recent.data?.length ? (
             <table className="w-full text-left text-[13px]">
               <tbody className="divide-y divide-[#efe8dc]">
-                {recent.data.map(m => (
+                {recent.data.map((m) => (
                   <tr key={m.id}>
                     <td className="py-2.5 pr-3">
                       <Link
@@ -279,7 +288,7 @@ function Overview(): ReactElement {
         <Card title="Needs attention" sub="Bounces and failures from the last 7 days">
           {d?.attention.length ? (
             <div className="space-y-2">
-              {d.attention.map(a => (
+              {d.attention.map((a) => (
                 <Link
                   key={a.id}
                   to="/emails/$id"
@@ -318,10 +327,14 @@ function Overview(): ReactElement {
       {/* Quiet operational line: the nightly export lands in the instance's
           own bucket, nothing to configure. */}
       {d && (
-        <p className="mt-6 text-[11.5px] text-ink-soft/80">
-          {d.lastBackupAt
-            ? `Database backed up to your R2 bucket ${ago(d.lastBackupAt)} · nightly, last 14 days kept`
-            : 'Database backs up nightly to your R2 bucket (backups/) · first run at 02:00 UTC'}
+        <p
+          className={`mt-6 text-[11.5px] ${d.backupFailed?.length ? 'text-bad' : 'text-ink-soft/80'}`}
+        >
+          {d.lastBackupAt && d.backupFailed?.length
+            ? `Last backup (${ago(d.lastBackupAt)}) is incomplete: ${d.backupFailed.join(', ')} could not be exported. It runs again tonight at 02:00 UTC.`
+            : d.lastBackupAt
+              ? `Database backed up to your R2 bucket ${ago(d.lastBackupAt)} · nightly, last 14 days kept`
+              : 'Database backs up nightly to your R2 bucket (backups/) · first run at 02:00 UTC'}
         </p>
       )}
     </div>

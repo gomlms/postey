@@ -4,23 +4,45 @@
  * "show quoted text" toggle.
  *
  * Security model: bodies are hostile input. DOMPurify does the heavy
- * lifting; on top of it we drop remote-content vectors it leaves alone -
- * cid:/unknown-scheme images (we don't store inbound attachments, so cid:
- * can never resolve) and url()/import tricks inside inline styles.
+ * lifting; on top of it:
+ *  - Remote images (src, srcset, background=) are held back until the
+ *    reader asks for them, so opening mail doesn't confirm it was read.
+ *  - Same-origin image URLs pass only when they came from our own cid:
+ *    rewrite; a sender can't make the dashboard fire /api/ requests.
+ *  - Inline styles lose url()/import tricks, and position/z-index, so a
+ *    message can't pin content over the dashboard. .email-body also sets
+ *    contain: paint, which clips anything that still tries.
  */
 import { useMemo, useState, type ReactElement } from 'react';
 import DOMPurify from 'dompurify';
 
-DOMPurify.addHook('afterSanitizeAttributes', node => {
+/* Per-call state for the hook below. sanitize() is synchronous, so a
+ * module-level slot is safe. */
+let pass: { allowRemote: boolean; local: Set<string>; blocked: number } = {
+  allowRemote: false,
+  local: new Set(),
+  blocked: 0,
+};
+
+const REMOTE = /^https?:/i;
+
+DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A' && node.hasAttribute('href')) {
     node.setAttribute('target', '_blank');
     node.setAttribute('rel', 'noopener noreferrer');
   }
+  if (node.hasAttribute?.('srcset')) node.removeAttribute('srcset');
+  const bg = node.getAttribute?.('background');
+  if (bg !== null && bg !== undefined && !(pass.allowRemote && REMOTE.test(bg))) {
+    if (REMOTE.test(bg)) pass.blocked++;
+    node.removeAttribute('background');
+  }
   if (node.tagName === 'IMG') {
     const src = node.getAttribute('src') ?? '';
-    // /api/inbox/ paths are our own attachment routes - cid: references are
-    // rewritten to them before sanitizing; every other scheme dies here.
-    if (!/^(https?:|data:image\/)/i.test(src) && !src.startsWith('/api/inbox/')) {
+    const local = pass.local.has(src);
+    const remote = REMOTE.test(src);
+    if (!local && !/^data:image\//i.test(src) && !(remote && pass.allowRemote)) {
+      if (remote) pass.blocked++;
       node.remove();
       return;
     }
@@ -28,18 +50,46 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
     node.setAttribute('referrerpolicy', 'no-referrer');
   }
   const style = node.getAttribute?.('style');
-  if (style && /url\s*\(|expression\s*\(|@import|behavior\s*:|-moz-binding/i.test(style)) {
-    node.removeAttribute('style');
+  if (style) {
+    if (/url\s*\(|expression\s*\(|@import|behavior\s*:|-moz-binding/i.test(style)) {
+      node.removeAttribute('style');
+    } else if (/(^|;)\s*(position|z-index)\s*:/i.test(style)) {
+      node.setAttribute(
+        'style',
+        style
+          .split(';')
+          .filter((d) => !/^\s*(position|z-index)\s*:/i.test(d))
+          .join(';')
+      );
+    }
   }
 });
 
-const sanitize = (html: string): string =>
-  DOMPurify.sanitize(html, {
+function sanitize(
+  html: string,
+  opts: { allowRemote: boolean; local: Set<string> }
+): { html: string; blocked: number } {
+  pass = { ...opts, blocked: 0 };
+  const out = DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true },
-    FORBID_TAGS: ['style', 'link', 'form', 'input', 'button', 'select', 'textarea', 'video', 'audio'],
+    FORBID_TAGS: [
+      'style',
+      'link',
+      'form',
+      'input',
+      'button',
+      'select',
+      'textarea',
+      'video',
+      'audio',
+      'picture',
+      'source',
+    ],
     FORBID_ATTR: ['class', 'id'],
     ALLOW_DATA_ATTR: false,
   });
+  return { html: out, blocked: pass.blocked };
+}
 
 /* ── quoted-history detection ────────────────────────────────────── */
 
@@ -128,7 +178,8 @@ function splitHtmlQuoted(html: string, cidMap?: Record<string, string>): Split {
   while (parent) {
     const tail = parent.lastChild;
     const blank =
-      tail && ((tail.nodeType === Node.TEXT_NODE && !tail.textContent?.trim()) || tail.nodeName === 'BR');
+      tail &&
+      ((tail.nodeType === Node.TEXT_NODE && !tail.textContent?.trim()) || tail.nodeName === 'BR');
     if (!blank) break;
     tail.remove();
   }
@@ -139,38 +190,31 @@ function splitHtmlQuoted(html: string, cidMap?: Record<string, string>): Split {
   return { main: doc.body.innerHTML, quoted: container.innerHTML, kind };
 }
 
-const TEXT_MARKERS = [
-  /^On\s.{4,160}\swrote:$/,
-  /^-{2,}\s*Original Message\s*-{2,}$/i,
-  /^_{8,}$/,
-];
+const TEXT_MARKERS = [/^On\s.{4,160}\swrote:$/, /^-{2,}\s*Original Message\s*-{2,}$/i, /^_{8,}$/];
 
 function splitTextQuoted(text: string): Split {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   let kind: QuoteKind = 'quoted';
-  let idx = lines.findIndex(l => TEXT_MARKERS.some(re => re.test(l.trim())));
+  let idx = lines.findIndex((l) => TEXT_MARKERS.some((re) => re.test(l.trim())));
   if (idx < 0) {
     // "Begin forwarded message:" / "---- Forwarded message ----", or a bare
     // From: header block with a Subject: line within the next few lines.
     idx = lines.findIndex(
       (l, i) =>
         FWD_INTRO.test(l.trim()) ||
-        (FWD_HEAD.test(l.trim()) &&
-          lines.slice(i, i + 6).some(n => /^Subject:/i.test(n.trim())))
+        (FWD_HEAD.test(l.trim()) && lines.slice(i, i + 6).some((n) => /^Subject:/i.test(n.trim())))
     );
     if (idx >= 0) kind = 'forwarded';
   }
-  if (idx < 0) idx = lines.findIndex(l => l.startsWith('>'));
+  if (idx < 0) idx = lines.findIndex((l) => l.startsWith('>'));
   if (idx < 0) return { main: text.trim(), quoted: null, kind };
   const main = lines.slice(0, idx).join('\n').trim();
   const quoted = lines
     .slice(idx)
-    .map(l => l.replace(/^\s*>\s?/, ''))
+    .map((l) => l.replace(/^\s*>\s?/, ''))
     .join('\n')
     .trim();
-  return main
-    ? { main, quoted: quoted || null, kind }
-    : { main: text.trim(), quoted: null, kind };
+  return main ? { main, quoted: quoted || null, kind } : { main: text.trim(), quoted: null, kind };
 }
 
 /** Snippets stored before the inbound worker learned to strip history still
@@ -191,18 +235,27 @@ export function cleanSnippet(snippet: string | null): string | null {
 /* ── component ───────────────────────────────────────────────────── */
 
 type Prepared =
-  | { kind: 'html'; main: string; quoted: string | null; quoteKind: QuoteKind }
+  | { kind: 'html'; main: string; quoted: string | null; quoteKind: QuoteKind; blocked: number }
   | { kind: 'text'; main: string; quoted: string | null; quoteKind: QuoteKind }
   | { kind: 'empty' };
 
-function prepare(html: string | null, text: string | null, cidMap?: Record<string, string>): Prepared {
+function prepare(
+  html: string | null,
+  text: string | null,
+  cidMap: Record<string, string> | undefined,
+  allowRemote: boolean
+): Prepared {
   if (html) {
     const { main, quoted, kind } = splitHtmlQuoted(html, cidMap);
+    const opts = { allowRemote, local: new Set(Object.values(cidMap ?? {})) };
+    const m = sanitize(main, opts);
+    const q = quoted ? sanitize(quoted, opts) : null;
     return {
       kind: 'html',
-      main: sanitize(main),
-      quoted: quoted ? sanitize(quoted) : null,
+      main: m.html,
+      quoted: q?.html ?? null,
       quoteKind: kind,
+      blocked: m.blocked + (q?.blocked ?? 0),
     };
   }
   if (text?.trim()) {
@@ -223,7 +276,11 @@ export function EmailBody({
   cidMap?: Record<string, string>;
 }): ReactElement {
   const [showQuoted, setShowQuoted] = useState(false);
-  const body = useMemo(() => prepare(html, text, cidMap), [html, text, cidMap]);
+  const [showImages, setShowImages] = useState(false);
+  const body = useMemo(
+    () => prepare(html, text, cidMap, showImages),
+    [html, text, cidMap, showImages]
+  );
 
   if (body.kind === 'empty') {
     return <p className="text-[13px] italic text-ink-soft">(empty message)</p>;
@@ -231,6 +288,18 @@ export function EmailBody({
 
   return (
     <div>
+      {body.kind === 'html' && body.blocked > 0 && !showImages && (
+        <p className="mb-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-paper px-3 py-1.5 text-[11.5px] text-ink-soft">
+          Remote images are hidden, so the sender can't tell you opened this.
+          <button
+            type="button"
+            onClick={() => setShowImages(true)}
+            className="font-medium text-ink underline underline-offset-2"
+          >
+            Show images
+          </button>
+        </p>
+      )}
       <div className="overflow-x-auto">
         {body.kind === 'html' ? (
           <div className="email-body" dangerouslySetInnerHTML={{ __html: body.main }} />
@@ -243,7 +312,7 @@ export function EmailBody({
         <div className="mt-3">
           <button
             type="button"
-            onClick={() => setShowQuoted(s => !s)}
+            onClick={() => setShowQuoted((s) => !s)}
             aria-expanded={showQuoted}
             className="inline-flex items-center gap-1.5 rounded-full border border-line-soft bg-paper py-1 pl-2 pr-2.5 text-[11.5px] font-medium text-ink-soft transition hover:border-line hover:text-ink"
           >

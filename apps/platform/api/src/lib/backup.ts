@@ -8,7 +8,8 @@ import type { Bindings } from '../types';
  * live in the same bucket, so a date folder plus the bodies/ and inbox/
  * prefixes is a complete copy of the instance.
  *
- * Big tables stream through an R2 multipart upload in ~5 MB parts, paged by
+ * Big tables stream through an R2 multipart upload in exactly-5 MiB parts
+ * (R2 requires every part but the last to be the same size), paged by
  * rowid, so memory stays flat however large the email log gets.
  */
 const TABLES = [
@@ -35,6 +36,8 @@ export interface BackupSummary {
   date: string;
   at: number;
   rows: Record<string, number>;
+  /** Tables that exist but could not be exported this run. */
+  failed?: string[];
 }
 
 export async function runBackup(env: Bindings): Promise<BackupSummary> {
@@ -42,10 +45,14 @@ export async function runBackup(env: Bindings): Promise<BackupSummary> {
   const date = new Date(at).toISOString().slice(0, 10);
   const prefix = `backups/${date}/`;
   const rows: Record<string, number> = {};
+  const failed: string[] = [];
 
   for (const table of TABLES) {
     rows[table] = await exportTable(env, table, `${prefix}${table}.jsonl`).catch((err) => {
-      // A table that does not exist yet (older schema) is skipped, not fatal.
+      // A table that does not exist yet (older schema) is skipped quietly;
+      // any other failure is reported, so the Overview never shows a
+      // backup as complete when it isn't.
+      if (!/no such table/i.test(String(err))) failed.push(table);
       console.error(`backup: ${table} failed:`, err);
       return -1;
     });
@@ -53,13 +60,19 @@ export async function runBackup(env: Bindings): Promise<BackupSummary> {
 
   await env.BODIES.put(
     `${prefix}manifest.json`,
-    JSON.stringify({ version: env.POSTEY_VERSION ?? null, created_at: at, date, tables: rows }),
+    JSON.stringify({
+      version: env.POSTEY_VERSION ?? null,
+      created_at: at,
+      date,
+      tables: rows,
+      failed,
+    }),
     { httpMetadata: { contentType: 'application/json' } }
   );
 
   await pruneOld(env, at);
 
-  const summary: BackupSummary = { date, at, rows };
+  const summary: BackupSummary = { date, at, rows, failed };
   await env.DB.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   )
@@ -90,46 +103,64 @@ async function exportTable(env: Bindings, table: string, key: string): Promise<n
   let count = 0;
   let lastRowid = 0;
 
-  const flush = async (): Promise<void> => {
-    if (buffered === 0) return;
-    const chunk = concat(buffer, buffered);
-    buffer = [];
-    buffered = 0;
+  /** Uploads every full PART_BYTES slice and keeps the remainder buffered. */
+  const drain = async (): Promise<void> => {
+    if (buffered < PART_BYTES) return;
+    let all = concat(buffer, buffered);
+    let offset = 0;
     if (!upload) upload = await env.BODIES.createMultipartUpload(key);
-    parts.push(await upload.uploadPart(parts.length + 1, chunk));
+    while (all.byteLength - offset >= PART_BYTES) {
+      parts.push(
+        await upload.uploadPart(parts.length + 1, all.subarray(offset, offset + PART_BYTES))
+      );
+      offset += PART_BYTES;
+    }
+    all = all.slice(offset);
+    buffer = all.byteLength ? [all] : [];
+    buffered = all.byteLength;
   };
 
-  for (;;) {
-    const page = await env.DB.prepare(
-      `SELECT rowid AS _rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`
-    )
-      .bind(lastRowid, PAGE)
-      .all<Record<string, unknown> & { _rowid: number }>();
-    if (page.results.length === 0) break;
-    for (const { _rowid, ...row } of page.results) {
-      lastRowid = Number(_rowid);
-      const line = encoder.encode(`${JSON.stringify(row)}\n`);
-      buffer.push(line);
-      buffered += line.byteLength;
-      count++;
+  try {
+    for (;;) {
+      const page = await env.DB.prepare(
+        `SELECT rowid AS _rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`
+      )
+        .bind(lastRowid, PAGE)
+        .all<Record<string, unknown> & { _rowid: number }>();
+      if (page.results.length === 0) break;
+      for (const { _rowid, ...row } of page.results) {
+        lastRowid = Number(_rowid);
+        const line = encoder.encode(`${JSON.stringify(row)}\n`);
+        buffer.push(line);
+        buffered += line.byteLength;
+        count++;
+      }
+      await drain();
+      if (page.results.length < PAGE) break;
     }
-    if (buffered >= PART_BYTES) await flush();
-    if (page.results.length < PAGE) break;
-  }
 
-  // Read through a function: `upload` is only ever assigned inside flush(),
-  // which TypeScript's flow analysis cannot see.
-  const started = (): R2MultipartUpload | null => upload;
-  if (!started()) {
-    // Small table: a single put, no multipart bookkeeping.
-    await env.BODIES.put(key, concat(buffer, buffered), {
-      httpMetadata: { contentType: 'application/x-ndjson' },
-    });
+    // Read through a function: `upload` is only ever assigned inside drain(),
+    // which TypeScript's flow analysis cannot see.
+    const started = (): R2MultipartUpload | null => upload;
+    const mpu = started();
+    if (!mpu) {
+      // Small table: a single put, no multipart bookkeeping.
+      await env.BODIES.put(key, concat(buffer, buffered), {
+        httpMetadata: { contentType: 'application/x-ndjson' },
+      });
+      return count;
+    }
+    // The remainder is the (smaller) last part; none when it divided evenly.
+    if (buffered > 0) parts.push(await mpu.uploadPart(parts.length + 1, concat(buffer, buffered)));
+    await mpu.complete(parts);
     return count;
+  } catch (err) {
+    const started = (): R2MultipartUpload | null => upload;
+    await started()
+      ?.abort()
+      .catch(() => undefined);
+    throw err;
   }
-  await flush();
-  await (started() as R2MultipartUpload).complete(parts);
-  return count;
 }
 
 function concat(chunks: Uint8Array[], total: number): Uint8Array {

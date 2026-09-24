@@ -6,8 +6,13 @@
  *   node installer/upload-release.mjs --local   # local dev bucket for
  *                                               # `wrangler dev` of home-api
  *
- * Assets are hash-addressed (immutable); manifest.json is uploaded last so a
- * concurrent deploy never sees a manifest that references missing artifacts.
+ * Each release's workers and migrations go to a write-once folder,
+ * releases/v<version>/, and current/manifest.json - written LAST - points at
+ * it (`prefix`). A failed upload therefore leaves the previous release fully
+ * intact, and a deploy that read the manifest keeps reading one consistent
+ * release while a new one uploads. Assets are hash-addressed (immutable).
+ * The same files are also copied to current/ for home-api builds that
+ * predate `prefix`.
  */
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -41,21 +46,7 @@ function put(key, filePath) {
 const manifest = JSON.parse(readFileSync(path.join(DIST, 'manifest.json'), 'utf8'));
 console.log(`==> Uploading release v${manifest.version} (${LOCAL ? 'local' : 'remote'})`);
 
-for (const worker of ['api-worker.js', 'send-worker.js', 'inbound-worker.js']) {
-  put(`current/${worker}`, path.join(DIST, worker));
-  console.log(`  current/${worker}`);
-}
-const assets = readdirSync(path.join(DIST, 'assets'));
-for (const hash of assets) {
-  put(`current/assets/${hash}`, path.join(DIST, 'assets', hash));
-}
-console.log(`  ${assets.length} assets`);
-for (const m of manifest.migrations) {
-  put(`current/migrations/${m}`, path.join(DIST, 'migrations', m));
-  console.log(`  current/migrations/${m}`);
-}
-// Release notes for postey.app/update, /changelog and instance dashboards.
-// Parsed here so a malformed CHANGELOG.md fails the upload rather than the reader.
+// Every check runs before the first byte is uploaded.
 const changelog = parseChangelog(readChangelog()).entries;
 if (changelog[0]?.version !== manifest.version) {
   console.error(
@@ -66,8 +57,29 @@ if (changelog[0]?.version !== manifest.version) {
 }
 const changelogPath = path.join(DIST, 'changelog.json');
 writeFileSync(changelogPath, JSON.stringify(changelog));
-put('current/changelog.json', changelogPath);
-console.log('  current/changelog.json');
-put('current/manifest.json', path.join(DIST, 'manifest.json'));
+
+const prefix = `releases/v${manifest.version}/`;
+const release = [
+  ...['api-worker.js', 'send-worker.js', 'inbound-worker.js'].map((w) => [w, path.join(DIST, w)]),
+  ...manifest.migrations.map((m) => [`migrations/${m}`, path.join(DIST, 'migrations', m)]),
+  ['changelog.json', changelogPath],
+];
+
+const assets = readdirSync(path.join(DIST, 'assets'));
+for (const hash of assets) {
+  put(`current/assets/${hash}`, path.join(DIST, 'assets', hash));
+}
+console.log(`  ${assets.length} assets`);
+for (const [name, file] of release) {
+  put(`${prefix}${name}`, file);
+  console.log(`  ${prefix}${name}`);
+}
+// Legacy layout for home-api builds without `prefix` support.
+for (const [name, file] of release) put(`current/${name}`, file);
+console.log('  current/ (legacy copies)');
+
+const pointer = path.join(DIST, 'manifest.pointer.json');
+writeFileSync(pointer, JSON.stringify({ ...manifest, prefix }, null, 2));
+put('current/manifest.json', pointer);
 console.log('  current/manifest.json');
 console.log('\n✓ Release published');

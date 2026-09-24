@@ -4,9 +4,7 @@
  * A zone's catch-all (or per-address rules) routes here. Every delivery
  * stamps the domain's receiving_seen_at - that is how Postey knows
  * receiving works. Then:
- *  0. Postey's own receiving test email is dropped.
- *  1. unsubscribe@<domain> (and List-Unsubscribe one-click posts routed as
- *     mail) suppress the sender for future sends.
+ *  1. Postey's own receiving test email is dropped.
  *  2. Mail to a REGISTERED inbox address (inbox_addresses) is parsed, stored
  *     (metadata in D1, body in R2), threaded to the outbound message it
  *     replies to via References headers, and announced with an
@@ -47,16 +45,6 @@ export default {
       return;
     }
 
-    if (localPart === 'unsubscribe' || localPart.startsWith('unsubscribe+')) {
-      await env.DB.prepare(
-        'INSERT INTO suppressions (id, domain_id, address, reason, created_at) VALUES (?, NULL, ?, ?, ?) ON CONFLICT DO NOTHING'
-      )
-        .bind(newId('sup'), from, 'unsubscribe', Date.now())
-        .run()
-        .catch((err) => console.error('unsubscribe suppression failed:', err));
-      return; // acknowledged; no forward for unsubscribe mail
-    }
-
     const address = await env.DB.prepare(
       `SELECT a.id, a.domain_id FROM inbox_addresses a
        JOIN domains d ON d.id = a.domain_id
@@ -73,11 +61,12 @@ export default {
     try {
       await storeInbound(message, env, ctx, { to, from, address });
     } catch (err) {
-      // A parse/store failure must not bounce real mail into the void
-      // silently - reject with a retryable-looking message so the sender's
-      // server retries later.
+      // Never setReject here: it is a permanent SMTP error, so a D1 or R2
+      // blip would bounce real mail for good. Throwing leaves the message
+      // undelivered as a handler failure instead, which the sending server
+      // can retry.
       console.error('inbound store failed:', err);
-      message.setReject('Temporary processing failure, please retry');
+      throw err;
     }
   },
 };
@@ -196,21 +185,25 @@ async function storeInbound(
    * attachment manifest inline, so acting on a reply needs no fetch back.
    * html stays behind GET /api/replies/:id - it can be arbitrarily large. */
   const webhookText = text ?? (html ? stripTags(html).replace(/\s+/g, ' ').trim() : '');
-  await dispatchReplyWebhook(env, ctx, {
-    reply_id: id,
-    from: parsed.from?.address?.toLowerCase() ?? meta.from,
-    to: meta.to,
-    subject: parsed.subject ?? '(no subject)',
-    ...(parentId ? { message_id: parentId } : {}),
-    text: webhookText.slice(0, 20_000),
-    ...(webhookText.length > 20_000 ? { text_truncated: true } : {}),
-    attachments: attachments.map((a, index) => ({
-      index,
-      filename: a.filename,
-      type: a.type,
-      size: a.size,
-    })),
-  });
+  // After the insert, nothing may fail the handler: the mail is stored, so
+  // an error here must not turn into a bounce (and a duplicate on resend).
+  ctx.waitUntil(
+    dispatchReplyWebhook(env, ctx, {
+      reply_id: id,
+      from: parsed.from?.address?.toLowerCase() ?? meta.from,
+      to: meta.to,
+      subject: parsed.subject ?? '(no subject)',
+      ...(parentId ? { message_id: parentId } : {}),
+      text: webhookText.slice(0, 20_000),
+      ...(webhookText.length > 20_000 ? { text_truncated: true } : {}),
+      attachments: attachments.map((a, index) => ({
+        index,
+        filename: a.filename,
+        type: a.type,
+        size: a.size,
+      })),
+    }).catch((err) => console.error('reply webhook failed:', err))
+  );
 }
 
 const stripTags = (html: string): string => html.replace(/<[^>]+>/g, ' ');

@@ -6,6 +6,16 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Fixed
+
+- Mail to unsubscribe@ on your domains no longer adds the sender to the suppression list. The sender address of an email is easy to fake, so anyone could stop your mail to any address, for every domain. Postey never hands out that address, so no real unsubscribes are lost. Suppressions it already added stay listed with the reason "unsubscribe"; remove any you don't recognise.
+- Received emails can no longer draw over the dashboard. Positioning styles are removed from their HTML, and the message is clipped to its own box. Remote images stay hidden until you choose Show images, so opening an email doesn't tell the sender you read it. Image links to Postey's own dashboard address are dropped unless they are the message's own inline attachments.
+- Nightly backups of tables over 5 MB failed every night, while the Overview still showed a fresh backup. R2 needs every upload part except the last to be the same size, and the parts are now cut exactly. A backup with any table missing is now shown as incomplete on the Overview.
+- The Resend-compatible API paths at the root (/emails, /replies, /mcp, ...) skipped the API key check and failed on every call. They now need a key like /api/... and work with Resend SDKs pointed at the send worker.
+- A send that Cloudflare accepted is never reported as failed any more. Before, a database error right after the send marked it failed, and the caller's retry sent it a second time. The same applies to replies and to email sent from the dashboard.
+- Delivery events are applied all or nothing. A failure halfway through used to leave the event marked as seen, so its retry skipped it and a hard bounce could go unsuppressed.
+- An inbound email that fails to store is no longer bounced permanently. Cloudflare treats that rejection as final, so a brief database error lost the mail for good. A webhook error after the mail is stored no longer bounces it either, so the sender doesn't resend and create a duplicate.
+
 ## 0.0.51 - 2026-09-24
 
 ### Changed

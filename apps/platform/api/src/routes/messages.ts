@@ -5,66 +5,76 @@ import type { Bindings, Variables } from '../types';
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
-app.get('/overview', async c => {
+app.get('/overview', async (c) => {
   const now = Date.now();
   const dayStart = new Date().toISOString().slice(0, 10);
   const since7d = now - 7 * 86_400_000;
   const since14d = now - 14 * 86_400_000;
-  const [today, week, byStatus, suppressions, domains, daily, queued, lastSend, attention, suppressed7d] =
-    await Promise.all([
-      c.env.DB.prepare('SELECT sent, rejected FROM quota_usage WHERE day = ?')
-        .bind(dayStart)
-        .first<{ sent: number; rejected: number }>(),
-      c.env.DB.prepare('SELECT COUNT(*) AS n FROM messages WHERE created_at > ?')
-        .bind(since7d)
-        .first<{ n: number }>(),
-      c.env.DB.prepare(
-        'SELECT status, COUNT(*) AS n FROM messages WHERE created_at > ? GROUP BY status'
-      )
-        .bind(since7d)
-        .all<{ status: string; n: number }>(),
-      c.env.DB.prepare('SELECT COUNT(*) AS n FROM suppressions').first<{ n: number }>(),
-      c.env.DB.prepare('SELECT COUNT(*) AS n FROM domains WHERE status = ?')
-        .bind('active')
-        .first<{ n: number }>(),
-      // Per-day send counts for the overview chart (UTC days).
-      c.env.DB.prepare(
-        `SELECT date(created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n
+  const [
+    today,
+    week,
+    byStatus,
+    suppressions,
+    domains,
+    daily,
+    queued,
+    lastSend,
+    attention,
+    suppressed7d,
+  ] = await Promise.all([
+    c.env.DB.prepare('SELECT sent, rejected FROM quota_usage WHERE day = ?')
+      .bind(dayStart)
+      .first<{ sent: number; rejected: number }>(),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM messages WHERE created_at > ?')
+      .bind(since7d)
+      .first<{ n: number }>(),
+    c.env.DB.prepare(
+      'SELECT status, COUNT(*) AS n FROM messages WHERE created_at > ? GROUP BY status'
+    )
+      .bind(since7d)
+      .all<{ status: string; n: number }>(),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM suppressions').first<{ n: number }>(),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM domains WHERE status = ?')
+      .bind('active')
+      .first<{ n: number }>(),
+    // Per-day send counts for the overview chart (UTC days).
+    c.env.DB.prepare(
+      `SELECT date(created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n
          FROM messages WHERE created_at > ? GROUP BY day`
-      )
-        .bind(since14d)
-        .all<{ day: string; n: number }>(),
-      c.env.DB.prepare(
-        "SELECT COUNT(*) AS n FROM messages WHERE status IN ('queued', 'sending', 'scheduled', 'deferred')"
-      ).first<{ n: number }>(),
-      c.env.DB.prepare('SELECT MAX(created_at) AS at FROM messages').first<{ at: number | null }>(),
-      // Recent problem sends for the needs-attention panel.
-      c.env.DB.prepare(
-        `SELECT id, to_json, status, error_code, error_message, created_at
+    )
+      .bind(since14d)
+      .all<{ day: string; n: number }>(),
+    c.env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM messages WHERE status IN ('queued', 'sending', 'scheduled', 'deferred')"
+    ).first<{ n: number }>(),
+    c.env.DB.prepare('SELECT MAX(created_at) AS at FROM messages').first<{ at: number | null }>(),
+    // Recent problem sends for the needs-attention panel.
+    c.env.DB.prepare(
+      `SELECT id, to_json, status, error_code, error_message, created_at
          FROM messages
          WHERE status IN ('bounced', 'failed', 'rejected', 'complained') AND created_at > ?
          ORDER BY created_at DESC LIMIT 5`
-      )
-        .bind(since7d)
-        .all<{
-          id: string;
-          to_json: string;
-          status: string;
-          error_code: string | null;
-          error_message: string | null;
-          created_at: number;
-        }>(),
-      c.env.DB.prepare('SELECT COUNT(*) AS n FROM suppressions WHERE created_at > ?')
-        .bind(since7d)
-        .first<{ n: number }>(),
-    ]);
+    )
+      .bind(since7d)
+      .all<{
+        id: string;
+        to_json: string;
+        status: string;
+        error_code: string | null;
+        error_message: string | null;
+        created_at: number;
+      }>(),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM suppressions WHERE created_at > ?')
+      .bind(since7d)
+      .first<{ n: number }>(),
+  ]);
   const backup = await lastBackup(c.env);
   return c.json({
     data: {
       sentToday: today?.sent ?? 0,
       rejectedToday: today?.rejected ?? 0,
       last7d: week?.n ?? 0,
-      byStatus: Object.fromEntries(byStatus.results.map(r => [r.status, r.n])),
+      byStatus: Object.fromEntries(byStatus.results.map((r) => [r.status, r.n])),
       suppressions: suppressions?.n ?? 0,
       activeDomains: domains?.n ?? 0,
       daily: daily.results,
@@ -73,6 +83,7 @@ app.get('/overview', async c => {
       attention: attention.results,
       suppressed7d: suppressed7d?.n ?? 0,
       lastBackupAt: backup?.at ?? null,
+      backupFailed: backup?.failed ?? [],
     },
   });
 });
@@ -109,17 +120,17 @@ function messageFilters(c: { req: { query: (k: string) => string | undefined } }
 
 // Per-status counts for the current filter set (status itself excluded, so the
 // chips can always show every bucket).
-app.get('/messages/status-counts', async c => {
+app.get('/messages/status-counts', async (c) => {
   const { where, binds } = messageFilters(c);
   const rows = await c.env.DB.prepare(
     `SELECT status, COUNT(*) AS n FROM messages m ${where.length ? `WHERE ${where.join(' AND ')}` : ''} GROUP BY status`
   )
     .bind(...binds)
     .all<{ status: string; n: number }>();
-  return c.json({ data: Object.fromEntries(rows.results.map(r => [r.status, r.n])) });
+  return c.json({ data: Object.fromEntries(rows.results.map((r) => [r.status, r.n])) });
 });
 
-app.get('/messages', async c => {
+app.get('/messages', async (c) => {
   const limit = Math.min(Number(c.req.query('limit') ?? 50), 100);
   const before = Number(c.req.query('before') ?? Date.now() + 60_000);
   const status = c.req.query('status');
@@ -147,7 +158,7 @@ app.get('/messages', async c => {
   });
 });
 
-app.get('/messages/:id', async c => {
+app.get('/messages/:id', async (c) => {
   const id = c.req.param('id');
   const message = await c.env.DB.prepare('SELECT * FROM messages WHERE id = ?')
     .bind(id)
@@ -177,7 +188,7 @@ app.get('/messages/:id', async c => {
 
 /* Stream one stored attachment. The index addresses the manifest in the body
  * JSON, which supplies filename and content type. */
-app.get('/messages/:id/attachments/:idx', async c => {
+app.get('/messages/:id/attachments/:idx', async (c) => {
   const id = c.req.param('id');
   const idx = Number(c.req.param('idx'));
   if (!Number.isInteger(idx) || idx < 0 || idx > 9) return c.json({ error: 'Not found' }, 404);

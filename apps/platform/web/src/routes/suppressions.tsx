@@ -87,10 +87,9 @@ function SuppressionsPage(): ReactElement {
     queryKey: ['domains'],
     queryFn: () => api.get<{ id: string; name: string; status: string }[]>('/api/domains'),
   });
-  const scopable = domains.data?.filter(d => d.status === 'active') ?? [];
+  const scopable = domains.data?.filter((d) => d.status === 'active') ?? [];
 
-  const countFor = (key: string): number =>
-    counts.data?.find(r => r.reason === key)?.n ?? 0;
+  const countFor = (key: string): number => counts.data?.find((r) => r.reason === key)?.n ?? 0;
   const total = counts.data?.reduce((sum, r) => sum + r.n, 0) ?? 0;
 
   const refresh = (): void => {
@@ -142,7 +141,7 @@ function SuppressionsPage(): ReactElement {
     <div className="mx-auto max-w-5xl space-y-5">
       <PageHeader
         title="Suppressions"
-        sub="Suppressed addresses are blocked at the API boundary and never billed. Hard bounces, complaints, and unsubscribes land here automatically."
+        sub="Suppressed addresses are blocked at the API boundary and never billed. Hard bounces and complaints land here automatically."
         action={
           <Button
             onClick={() => {
@@ -160,8 +159,13 @@ function SuppressionsPage(): ReactElement {
 
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="flex flex-wrap gap-1.5">
-          <FilterChip active={reason === ''} onClick={() => setReason('')} label="All" count={total} />
-          {REASONS.map(r => (
+          <FilterChip
+            active={reason === ''}
+            onClick={() => setReason('')}
+            label="All"
+            count={total}
+          />
+          {REASONS.map((r) => (
             <FilterChip
               key={r.key}
               active={reason === r.key}
@@ -178,14 +182,14 @@ function SuppressionsPage(): ReactElement {
             className="w-full bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-soft/60"
             placeholder="Search address…"
             value={q}
-            onChange={e => setQ(e.target.value)}
+            onChange={(e) => setQ(e.target.value)}
           />
         </div>
       </div>
 
       {rows.isLoading ? (
         <Table head={['Address', 'Reason', 'Scope', 'Source', 'Added', '']}>
-          {[0, 1, 2, 3].map(i => (
+          {[0, 1, 2, 3].map((i) => (
             <tr key={i} aria-hidden>
               <td className="px-4 py-3.5">
                 <Skeleton className="h-3 w-44" />
@@ -210,7 +214,7 @@ function SuppressionsPage(): ReactElement {
         </Table>
       ) : rows.data?.length ? (
         <Table head={['Address', 'Reason', 'Scope', 'Source', 'Added', '']}>
-          {rows.data.map(s => (
+          {rows.data.map((s) => (
             <tr
               key={s.id}
               aria-busy={remove.isPending && remove.variables === s.id}
@@ -267,7 +271,7 @@ function SuppressionsPage(): ReactElement {
                 className="font-mono text-[13px]"
                 placeholder="person@example.com"
                 value={address}
-                onChange={e => setAddress(e.target.value)}
+                onChange={(e) => setAddress(e.target.value)}
               />
             </Field>
             <Field label="Scope">
@@ -277,7 +281,7 @@ function SuppressionsPage(): ReactElement {
                 onChange={setDomainId}
                 options={[
                   { value: '', label: 'All domains' },
-                  ...scopable.map(d => ({ value: d.id, label: d.name })),
+                  ...scopable.map((d) => ({ value: d.id, label: d.name })),
                 ]}
               />
             </Field>

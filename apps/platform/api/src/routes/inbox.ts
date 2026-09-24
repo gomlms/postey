@@ -72,9 +72,6 @@ app.post(
     // domain, and the domain's page then shows the Cloudflare steps until
     // mail for it reaches Postey. Until then nothing can arrive, so nothing
     // is lost.
-    if (local_part.toLowerCase().startsWith('unsubscribe')) {
-      return c.json({ error: 'unsubscribe@ is reserved for the suppression handler' }, 409);
-    }
     if (/^postey-(probe|verify)/i.test(local_part)) {
       return c.json(
         { error: 'postey-probe@ and postey-verify@ are reserved for verification' },
@@ -103,6 +100,56 @@ app.delete('/inbox/addresses/:id', async (c) => {
   await purgeAddresses(c.env, { addressId: c.req.param('id') });
   return c.json({ data: { ok: true } });
 });
+
+/**
+ * Sends one dashboard message whose row is already inserted as 'sending'.
+ * Only Cloudflare refusing it is a failure. Once it is accepted, bookkeeping
+ * errors are logged, never reported: an error shown after an accepted send
+ * invites a second click, and the mail would go out twice.
+ */
+async function sendRecorded(
+  env: Bindings,
+  id: string,
+  mail: Parameters<NonNullable<Bindings['EMAIL']>['send']>[0]
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  let response: { messageId?: string } | undefined;
+  try {
+    response = await env.EMAIL!.send(mail);
+  } catch (raw) {
+    const err = raw as Error & { code?: string };
+    const code = err.code ?? 'E_UNKNOWN';
+    const done = Date.now();
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE messages SET status = 'failed', error_code = ?, error_message = ?, completed_at = ? WHERE id = ?"
+      ).bind(code, (err.message ?? '').slice(0, 500), done, id),
+      env.DB.prepare(
+        "UPDATE message_recipients SET status = 'failed', error = ?, updated_at = ? WHERE message_id = ?"
+      ).bind(code, done, id),
+    ]);
+    return { ok: false, error: `${code}: ${err.message ?? 'send failed'}` };
+  }
+  const done = Date.now();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE messages SET status = 'sent', provider_message_id = ?, sent_at = ?, completed_at = ? WHERE id = ?"
+      ).bind(response?.messageId ?? null, done, done, id),
+      env.DB.prepare(
+        "UPDATE message_recipients SET status = 'sent', updated_at = ? WHERE message_id = ?"
+      ).bind(done, id),
+      env.DB.prepare(
+        "INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, 'sent', NULL, ?)"
+      ).bind(newId('evt'), id, done),
+      env.DB.prepare(
+        'INSERT INTO quota_usage (day, sent) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET sent = sent + 1'
+      ).bind(new Date(done).toISOString().slice(0, 10)),
+    ]);
+  } catch (err) {
+    console.error(`message ${id}: accepted by Cloudflare, recording failed`, err);
+  }
+  return { ok: true };
+}
 
 /* ── messages ────────────────────────────────────────────────────── */
 
@@ -688,45 +735,16 @@ app.post(
       })
     );
 
-    try {
-      const response = await c.env.EMAIL.send({
-        to: recipients,
-        from: fromEmail,
-        subject: input.subject,
-        html,
-        text: input.text,
-        ...emailAttachments(files),
-      });
-      const done = Date.now();
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          "UPDATE messages SET status = 'sent', provider_message_id = ?, sent_at = ?, completed_at = ? WHERE id = ?"
-        ).bind(response?.messageId ?? null, done, done, id),
-        c.env.DB.prepare(
-          "UPDATE message_recipients SET status = 'sent', updated_at = ? WHERE message_id = ?"
-        ).bind(done, id),
-        c.env.DB.prepare(
-          "INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, 'sent', NULL, ?)"
-        ).bind(newId('evt'), id, done),
-        c.env.DB.prepare(
-          'INSERT INTO quota_usage (day, sent) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET sent = sent + 1'
-        ).bind(new Date().toISOString().slice(0, 10)),
-      ]);
-      return c.json({ data: { id } });
-    } catch (raw) {
-      const err = raw as Error & { code?: string };
-      const code = err.code ?? 'E_UNKNOWN';
-      const done = Date.now();
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          "UPDATE messages SET status = 'failed', error_code = ?, error_message = ?, completed_at = ? WHERE id = ?"
-        ).bind(code, (err.message ?? '').slice(0, 500), done, id),
-        c.env.DB.prepare(
-          "UPDATE message_recipients SET status = 'failed', error = ?, updated_at = ? WHERE message_id = ?"
-        ).bind(code, done, id),
-      ]);
-      return c.json({ error: `${code}: ${err.message ?? 'send failed'}` }, 502);
-    }
+    const sent = await sendRecorded(c.env, id, {
+      to: recipients,
+      from: fromEmail,
+      subject: input.subject,
+      html,
+      text: input.text,
+      ...emailAttachments(files),
+    });
+    if (!sent.ok) return c.json({ error: sent.error }, 502);
+    return c.json({ data: { id } });
   }
 );
 
@@ -850,46 +868,17 @@ app.post(
       })
     );
 
-    try {
-      const response = await c.env.EMAIL.send({
-        to: [inbound.from_email],
-        from: fromEmail,
-        subject,
-        ...(html ? { html } : {}),
-        ...(input.text ? { text: input.text } : {}),
-        ...emailAttachments(files),
-        ...(threadHeaders ? { headers: threadHeaders } : {}),
-      });
-      const done = Date.now();
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          "UPDATE messages SET status = 'sent', provider_message_id = ?, sent_at = ?, completed_at = ? WHERE id = ?"
-        ).bind(response?.messageId ?? null, done, done, id),
-        c.env.DB.prepare(
-          "UPDATE message_recipients SET status = 'sent', updated_at = ? WHERE message_id = ?"
-        ).bind(done, id),
-        c.env.DB.prepare(
-          "INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, 'sent', NULL, ?)"
-        ).bind(newId('evt'), id, done),
-        c.env.DB.prepare(
-          'INSERT INTO quota_usage (day, sent) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET sent = sent + 1'
-        ).bind(new Date().toISOString().slice(0, 10)),
-      ]);
-      return c.json({ data: { id } });
-    } catch (raw) {
-      const err = raw as Error & { code?: string };
-      const code = err.code ?? 'E_UNKNOWN';
-      const done = Date.now();
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          "UPDATE messages SET status = 'failed', error_code = ?, error_message = ?, completed_at = ? WHERE id = ?"
-        ).bind(code, (err.message ?? '').slice(0, 500), done, id),
-        c.env.DB.prepare(
-          "UPDATE message_recipients SET status = 'failed', error = ?, updated_at = ? WHERE message_id = ?"
-        ).bind(code, done, id),
-      ]);
-      return c.json({ error: `${code}: ${err.message ?? 'send failed'}` }, 502);
-    }
+    const sent = await sendRecorded(c.env, id, {
+      to: [inbound.from_email],
+      from: fromEmail,
+      subject,
+      ...(html ? { html } : {}),
+      ...(input.text ? { text: input.text } : {}),
+      ...emailAttachments(files),
+      ...(threadHeaders ? { headers: threadHeaders } : {}),
+    });
+    if (!sent.ok) return c.json({ error: sent.error }, 502);
+    return c.json({ data: { id } });
   }
 );
 

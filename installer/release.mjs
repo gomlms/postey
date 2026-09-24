@@ -64,6 +64,16 @@ const live = await fetch(`https://postey.app/api/deploy/latest-version?bust=${Da
   .then((r) => (r.ok ? r.json() : null))
   .catch(() => null);
 const liveVersion = live?.data?.version;
+// Without the published version there is no safe anchor: keeping the local
+// one could re-publish new code under a version instances already run, and
+// they would report "up to date" forever.
+if (!liveVersion) {
+  console.error(
+    '✗ Could not read the published version from postey.app/api/deploy/latest-version. ' +
+      'Check the site is up, then run the release again.'
+  );
+  process.exit(1);
+}
 
 let version = pkg.version;
 if (liveVersion === pkg.version) {
@@ -73,7 +83,7 @@ if (liveVersion === pkg.version) {
   console.log(`version: ${liveVersion} (published) → ${version}`);
 } else {
   console.log(
-    `version: keeping local ${pkg.version} (published is ${liveVersion ?? 'unknown'} - already bumped)`
+    `version: keeping local ${pkg.version} (published is ${liveVersion} - already bumped)`
   );
 }
 

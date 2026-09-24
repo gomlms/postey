@@ -175,7 +175,7 @@ async function authorizeRow(
   } catch {
     return 'Could not verify the token against Cloudflare';
   }
-  if (!accounts.some(a => a.id === accountId)) {
+  if (!accounts.some((a) => a.id === accountId)) {
     return 'This token cannot act on the selected Cloudflare account';
   }
   if (row.account_id && row.account_id !== accountId) {
@@ -208,7 +208,11 @@ async function loadArtifacts(releases: R2Bucket): Promise<DeployArtifacts> {
     version?: string;
     assets: { path: string; hash: string; size: number; contentType: string | null }[];
     migrations: string[];
+    /** releases/v<version>/ - write-once files of this release. Older
+     *  uploads have none and keep everything under current/. */
+    prefix?: string;
   };
+  const base = manifest.prefix ?? 'current/';
   const bytes = async (key: string): Promise<Uint8Array> => {
     const obj = await releases.get(key);
     if (!obj) throw new Error(`release artifact missing: ${key}`);
@@ -220,16 +224,16 @@ async function loadArtifacts(releases: R2Bucket): Promise<DeployArtifacts> {
     return obj.text();
   };
   return {
-    apiWorker: () => bytes('current/api-worker.js'),
-    sendWorker: () => bytes('current/send-worker.js'),
-    inboundWorker: () => bytes('current/inbound-worker.js'),
-    webAssets: manifest.assets.map(a => ({
+    apiWorker: () => bytes(`${base}api-worker.js`),
+    sendWorker: () => bytes(`${base}send-worker.js`),
+    inboundWorker: () => bytes(`${base}inbound-worker.js`),
+    webAssets: manifest.assets.map((a) => ({
       ...a,
       getContent: () => bytes(`current/assets/${a.hash}`),
     })),
-    migrations: manifest.migrations.map(name => ({
+    migrations: manifest.migrations.map((name) => ({
       name,
-      getSql: () => text(`current/migrations/${name}`),
+      getSql: () => text(`${base}migrations/${name}`),
     })),
     version: manifest.version,
   };
@@ -244,7 +248,7 @@ function sseStream(
   const encoder = new TextEncoder();
   let runPromise: Promise<void> = Promise.resolve();
   const stream = new ReadableStream({
-    start: controller => {
+    start: (controller) => {
       let clientGone = false;
       const send = (payload: unknown): void => {
         if (clientGone) return;
@@ -290,7 +294,7 @@ function sseStream(
 export const deployRoute = app
   // Kick off "Sign in with Cloudflare": stash nonce + PKCE verifier in a
   // short-lived cookie and bounce to the dashboard consent screen.
-  .get('/oauth/start', async c => {
+  .get('/oauth/start', async (c) => {
     if (!c.env.CF_OAUTH_CLIENT_ID) return c.json({ error: 'OAuth not configured' }, 404);
     // The state cookie must live on the host the callback lands on (the apex,
     // the client's one registered redirect URI) - hop off www before starting.
@@ -329,7 +333,7 @@ export const deployRoute = app
   })
 
   // Create a wizard session.
-  .post('/instance', async c => {
+  .post('/instance', async (c) => {
     const capped = await limited(c, c.env.SESSION_LIMIT);
     if (capped) return capped;
     const id = randomHex(12);
@@ -344,10 +348,10 @@ export const deployRoute = app
 
   // Resume state for a returning ?instance= visitor. Projected: account id is
   // never echoed and step details are truncated (an instance id is no secret).
-  .get('/instance/:id', async c => {
+  .get('/instance/:id', async (c) => {
     const row = await getRow(c.env.DB, c.req.param('id'));
     if (!row) return c.json({ error: 'Not found' }, 404);
-    const steps = (row.steps ? (JSON.parse(row.steps) as StepEvent[]) : []).map(st => ({
+    const steps = (row.steps ? (JSON.parse(row.steps) as StepEvent[]) : []).map((st) => ({
       ...st,
       detail: st.detail ? st.detail.slice(0, 300) : st.detail,
     }));
@@ -370,7 +374,7 @@ export const deployRoute = app
   .post(
     '/instance/:id/accounts',
     zValidator('json', z.object({ apiToken: tokenSchema })),
-    async c => {
+    async (c) => {
       const capped = await limited(c, c.env.VERIFY_LIMIT);
       if (capped) return capped;
       const row = await getRow(c.env.DB, c.req.param('id'));
@@ -388,7 +392,7 @@ export const deployRoute = app
              WHERE (status = 'ready' OR (status = 'failed' AND deployed_version IS NOT NULL))
                AND account_id IN (${accounts.map(() => '?').join(',')})`
           )
-            .bind(...accounts.map(a => a.id))
+            .bind(...accounts.map((a) => a.id))
             .all<InstanceRow>()
         ).results;
         const byInstance = new Map<string, (typeof installs)[number]>();
@@ -412,7 +416,7 @@ export const deployRoute = app
   .post(
     '/instance/:id/zones',
     zValidator('json', z.object({ apiToken: tokenSchema, accountId: accountIdSchema })),
-    async c => {
+    async (c) => {
       const capped = await limited(c, c.env.VERIFY_LIMIT);
       if (capped) return capped;
       const row = await getRow(c.env.DB, c.req.param('id'));
@@ -428,7 +432,7 @@ export const deployRoute = app
 
   // Latest published release, for update-available checks (CORS-open: customer
   // instances call this cross-origin).
-  .get('/latest-version', async c => {
+  .get('/latest-version', async (c) => {
     const obj = await c.env.RELEASES.get('current/manifest.json');
     if (!obj) return c.json({ error: 'No release published' }, 404);
     const manifest = (await obj.json()) as { version?: string; uploadedAt?: string };
@@ -440,7 +444,7 @@ export const deployRoute = app
   // Release notes for every published version, newest first. Written by
   // installer/upload-release.mjs from CHANGELOG.md; read by /update and
   // /changelog on postey.app and, cross-origin, by instance dashboards.
-  .get('/changelog', async c => {
+  .get('/changelog', async (c) => {
     const obj = await c.env.RELEASES.get('current/changelog.json');
     if (!obj) return c.json({ error: 'No changelog published' }, 404);
     c.header('Access-Control-Allow-Origin', '*');
@@ -450,7 +454,7 @@ export const deployRoute = app
 
   // Run the deploy, streaming step events as SSE. Idempotent - a retry after
   // a failure resumes from existing resources.
-  .post('/instance/:id/provision', zValidator('json', startSchema), async c => {
+  .post('/instance/:id/provision', zValidator('json', startSchema), async (c) => {
     const id = c.req.param('id');
     const row = await getRow(c.env.DB, id);
     if (!row) return c.json({ error: 'Not found' }, 404);
@@ -512,7 +516,7 @@ export const deployRoute = app
           sendingDomain: { zoneId: sendingDomain.zoneId, hostname: hostnameOf(sendingDomain) },
           deploySessionId: id,
           randomHex,
-          emit: async e => {
+          emit: async (e) => {
             steps.push(e);
             send({ type: 'step', ...e });
             await persist('deploying').catch(() => undefined);
@@ -550,7 +554,7 @@ export const deployRoute = app
         confirmName: z.string().max(64),
       })
     ),
-    async c => {
+    async (c) => {
       const id = c.req.param('id');
       const row = await getRow(c.env.DB, id);
       if (!row) return c.json({ error: 'Not found' }, 404);
@@ -563,16 +567,16 @@ export const deployRoute = app
 
       const db = c.env.DB;
       const steps: StepEvent[] = [];
-      return sseStream(c, async send => {
+      return sseStream(c, async (send) => {
         try {
           const outcome = await destroyInstance({
             apiToken,
             accountId,
             instance: instanceName,
-            emptyBucket: async bucket => {
+            emptyBucket: async (bucket) => {
               await emptyBucket(accountId, apiToken, bucket);
             },
-            emit: async e => {
+            emit: async (e) => {
               steps.push(e);
               send({ type: 'step', ...e });
               await updateRow(db, id, { steps: JSON.stringify(steps) }).catch(() => undefined);

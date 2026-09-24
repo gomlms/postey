@@ -25,9 +25,6 @@ import {
 } from './sending-verify';
 import type { Bindings } from '../types';
 
-export const RESERVED_LOCAL_PARTS = /^(unsubscribe|postey-probe|postey-verify)/i;
-export const LOCAL_PART = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/i;
-
 /** A test email should land in seconds; after this it reads as a miss. */
 export const PROBE_WAIT_MS = 120_000;
 

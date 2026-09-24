@@ -43,6 +43,9 @@ h3 {
 /* Inbound email bodies render inline (sanitized, no iframe). These give
  * bare markup sane typography; an email's own inline styles win over them. */
 .email-body {
+  /* A containing block for fixed descendants, clipped: hostile mail can't
+   * paint outside its own box (see lib/email-view.tsx). */
+  contain: paint;
   font-size: 13.5px;
   line-height: 1.65;
   color: var(--color-ink);

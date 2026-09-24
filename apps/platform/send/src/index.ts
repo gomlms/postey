@@ -38,12 +38,16 @@ type AppCtx = Context<{ Bindings: Bindings; Variables: Variables }>;
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
-app.get('/', c => c.json({ name: 'postey-send', status: 'ok' }));
-app.get('/health', c => c.json({ status: 'ok', timestamp: new Date().toISOString() }));
+app.get('/', (c) => c.json({ name: 'postey-send', status: 'ok' }));
+app.get('/health', (c) => c.json({ status: 'ok', timestamp: new Date().toISOString() }));
 
 /* ── API-key auth ────────────────────────────────────────────────── */
 
-app.use('/api/*', async (c, next) => {
+/* Every route but the two probes above needs a key - including the
+ * Resend-compatible aliases at the root (/emails, /replies, /mcp, ...),
+ * which used to skip auth and crash on the missing key. */
+app.use('*', async (c, next) => {
+  if (c.req.path === '/' || c.req.path === '/health') return next();
   const auth = c.req.header('authorization') ?? '';
   const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   if (!key.startsWith('pk_')) {
@@ -75,7 +79,9 @@ async function handleSend(c: AppCtx): Promise<Response> {
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     return c.json(
-      { error: `Invalid payload: ${issue ? `${issue.path.join('.')}: ${issue.message}` : 'body must be JSON'}` },
+      {
+        error: `Invalid payload: ${issue ? `${issue.path.join('.')}: ${issue.message}` : 'body must be JSON'}`,
+      },
       422
     );
   }
@@ -92,7 +98,10 @@ async function handleSend(c: AppCtx): Promise<Response> {
     return c.json({ error: `Domain ${fromDomain} is not configured on this instance` }, 403);
   }
   if (domain.status !== 'active') {
-    return c.json({ error: `Domain ${fromDomain} is not active yet (status: ${domain.status})` }, 403);
+    return c.json(
+      { error: `Domain ${fromDomain} is not active yet (status: ${domain.status})` },
+      403
+    );
   }
   if (key.domain_id && key.domain_id !== domain.id) {
     return c.json({ error: 'This API key cannot send from that domain' }, 403);
@@ -164,9 +173,9 @@ async function handleSend(c: AppCtx): Promise<Response> {
       )
         .bind(...addresses, domain.id)
         .all<{ address: string }>()
-    ).results.map(r => r.address)
+    ).results.map((r) => r.address)
   );
-  const live = addresses.filter(a => !suppressed.has(a));
+  const live = addresses.filter((a) => !suppressed.has(a));
 
   const id = existingId ?? newId('msg');
   const now = Date.now();
@@ -206,7 +215,10 @@ async function handleSend(c: AppCtx): Promise<Response> {
         size: bytes.length,
       });
       attachmentBinaries.push({
-        content: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+        content: bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength
+        ) as ArrayBuffer,
         filename: a.filename,
         type,
         disposition,
@@ -228,7 +240,7 @@ async function handleSend(c: AppCtx): Promise<Response> {
     /* Re-attempt of a failed message: reset the existing row in place. */
     await c.env.DB.batch([
       c.env.DB.prepare(
-        "UPDATE messages SET status = ?, error_code = NULL, error_message = NULL, completed_at = NULL, attempts = attempts + 1 WHERE id = ?"
+        'UPDATE messages SET status = ?, error_code = NULL, error_message = NULL, completed_at = NULL, attempts = attempts + 1 WHERE id = ?'
       ).bind(status, id),
       c.env.DB.prepare(
         "UPDATE message_recipients SET status = 'queued', error = NULL, updated_at = ? WHERE message_id = ? AND status != 'suppressed'"
@@ -265,7 +277,7 @@ async function handleSend(c: AppCtx): Promise<Response> {
         null,
         now
       ),
-      ...addresses.map(addr =>
+      ...addresses.map((addr) =>
         c.env.DB.prepare(
           'INSERT INTO message_recipients (message_id, address, kind, status, updated_at) VALUES (?, ?, ?, ?, ?)'
         ).bind(id, addr, kinds.get(addr)!, suppressed.has(addr) ? 'suppressed' : 'queued', now)
@@ -425,7 +437,13 @@ async function getReply(c: AppCtx): Promise<Response> {
     ? ((await body.json()) as {
         html: string | null;
         text: string | null;
-        attachments?: { key: string; filename: string; type: string; size: number; disposition: string }[];
+        attachments?: {
+          key: string;
+          filename: string;
+          type: string;
+          size: number;
+          disposition: string;
+        }[];
       })
     : { html: null, text: null, attachments: [] };
   // Reading marks it read - agent reads clear the dashboard's unread badges
@@ -484,7 +502,13 @@ async function getReplyAttachment(c: AppCtx): Promise<Response> {
   if (!bodyObj) return c.json({ error: 'Not found' }, 404);
   const manifest = (
     (await bodyObj.json()) as {
-      attachments?: { key: string; filename: string; type: string; size: number; disposition: string }[];
+      attachments?: {
+        key: string;
+        filename: string;
+        type: string;
+        size: number;
+        disposition: string;
+      }[];
     }
   ).attachments?.[idx];
   if (!manifest) return c.json({ error: 'Not found' }, 404);
@@ -550,7 +574,13 @@ async function getConversation(c: AppCtx): Promise<Response> {
   ): Promise<{
     html: string | null;
     text: string | null;
-    attachments?: { key: string; filename: string; type: string; size: number; disposition: string }[];
+    attachments?: {
+      key: string;
+      filename: string;
+      type: string;
+      size: number;
+      disposition: string;
+    }[];
   }> => {
     if (!bodyKey) return { html: null, text: null };
     const obj = await c.env.BODIES.get(bodyKey).catch(() => null);
@@ -582,15 +612,12 @@ async function getConversation(c: AppCtx): Promise<Response> {
   ).results;
 
   if (outbound.length + inbound.length === 0) return c.json({ error: 'Not found' }, 404);
-  if (
-    key.domain_id &&
-    [...outbound, ...inbound].some(r => r.domain_id !== key.domain_id)
-  ) {
+  if (key.domain_id && [...outbound, ...inbound].some((r) => r.domain_id !== key.domain_id)) {
     return c.json({ error: 'Not found' }, 404);
   }
 
   const entries = await Promise.all([
-    ...outbound.map(async r => {
+    ...outbound.map(async (r) => {
       const body = await loadBody(r.body_r2_key as string | null);
       return {
         kind: 'outbound' as const,
@@ -607,7 +634,7 @@ async function getConversation(c: AppCtx): Promise<Response> {
         sent_at: r.sent_at,
       };
     }),
-    ...inbound.map(async r => {
+    ...inbound.map(async (r) => {
       const body = await loadBody(r.body_r2_key as string | null);
       return {
         kind: 'inbound' as const,
@@ -631,7 +658,7 @@ async function getConversation(c: AppCtx): Promise<Response> {
   entries.sort((a, b) => Number(a.created_at) - Number(b.created_at));
 
   /* Reading the conversation reads its mail - same semantics as get_reply. */
-  const unread = inbound.filter(r => !r.read_at).map(r => r.id as string);
+  const unread = inbound.filter((r) => !r.read_at).map((r) => r.id as string);
   if (unread.length > 0) {
     c.executionCtx.waitUntil(
       c.env.DB.prepare(
@@ -694,7 +721,9 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
   if (inbound.domain_status !== 'active') {
     return c.json({ error: `${inbound.domain_name} is not active` }, 409);
   }
-  const suppressedRow = await c.env.DB.prepare('SELECT 1 FROM suppressions WHERE address = ? LIMIT 1')
+  const suppressedRow = await c.env.DB.prepare(
+    'SELECT 1 FROM suppressions WHERE address = ? LIMIT 1'
+  )
     .bind(inbound.from_email)
     .first();
   if (suppressedRow) {
@@ -738,8 +767,9 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
     ).bind(newId('evt'), id, JSON.stringify({ reply_to: inbound.id }), now),
   ]);
 
+  let response: { messageId?: string } | undefined;
   try {
-    const response = await c.env.EMAIL.send({
+    response = await c.env.EMAIL.send({
       to: [inbound.from_email],
       from: fromEmail,
       subject,
@@ -747,7 +777,13 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
       text,
       ...(threadHeaders ? { headers: threadHeaders } : {}),
     });
-    const done = Date.now();
+  } catch (raw) {
+    return replyFailed(c, id, raw);
+  }
+  // Accepted by Cloudflare: a bookkeeping error must not come back as a
+  // failure, or the caller retries and the reply goes out twice.
+  const done = Date.now();
+  try {
     await c.env.DB.batch([
       c.env.DB.prepare(
         "UPDATE messages SET status = 'sent', provider_message_id = ?, sent_at = ?, completed_at = ? WHERE id = ?"
@@ -762,21 +798,26 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
         'INSERT INTO quota_usage (day, sent) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET sent = sent + 1'
       ).bind(new Date().toISOString().slice(0, 10)),
     ]);
-    return c.json({ data: { id } });
-  } catch (raw) {
-    const err = raw as Error & { code?: string };
-    const code = err.code ?? 'E_UNKNOWN';
-    const done = Date.now();
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        "UPDATE messages SET status = 'failed', error_code = ?, error_message = ?, completed_at = ? WHERE id = ?"
-      ).bind(code, (err.message ?? '').slice(0, 500), done, id),
-      c.env.DB.prepare(
-        "UPDATE message_recipients SET status = 'failed', error = ?, updated_at = ? WHERE message_id = ?"
-      ).bind(code, done, id),
-    ]);
-    return c.json({ error: `${code}: ${err.message ?? 'send failed'}` }, 502);
+  } catch (err) {
+    console.error(`reply ${id}: accepted by Cloudflare, recording failed`, err);
   }
+  return c.json({ data: { id } });
+}
+
+/** A reply Cloudflare refused: record it and answer with the error. */
+async function replyFailed(c: AppCtx, id: string, raw: unknown): Promise<Response> {
+  const err = raw as Error & { code?: string };
+  const code = err.code ?? 'E_UNKNOWN';
+  const done = Date.now();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      "UPDATE messages SET status = 'failed', error_code = ?, error_message = ?, completed_at = ? WHERE id = ?"
+    ).bind(code, (err.message ?? '').slice(0, 500), done, id),
+    c.env.DB.prepare(
+      "UPDATE message_recipients SET status = 'failed', error = ?, updated_at = ? WHERE message_id = ?"
+    ).bind(code, done, id),
+  ]);
+  return c.json({ error: `${code}: ${err.message ?? 'send failed'}` }, 502);
 }
 
 app.get('/api/replies', listReplies);
@@ -790,7 +831,7 @@ app.get('/conversations/:id', getConversation);
 app.post('/api/replies/:id/reply', replyToInbound);
 app.post('/replies/:id/reply', replyToInbound);
 
-app.get('/api/templates', async c => {
+app.get('/api/templates', async (c) => {
   const key = c.get('apiKey');
   // A domain-scoped key sees shared templates plus its own domain's.
   const rows = key.domain_id
@@ -805,7 +846,7 @@ app.get('/api/templates', async c => {
   return c.json({ data: rows.results });
 });
 
-app.post('/api/templates', async c => {
+app.post('/api/templates', async (c) => {
   const key = c.get('apiKey');
   const body = (await c.req.json().catch(() => null)) as {
     slug?: string;
@@ -857,7 +898,7 @@ app.post('/api/templates', async c => {
   return c.json({ data: { slug: body.slug } });
 });
 
-app.post('/api/suppressions', async c => {
+app.post('/api/suppressions', async (c) => {
   const key = c.get('apiKey');
   const body = (await c.req.json().catch(() => null)) as { address?: string } | null;
   const address = body?.address?.toLowerCase().trim();
@@ -872,7 +913,7 @@ app.post('/api/suppressions', async c => {
   return c.json({ data: { ok: true, address } });
 });
 
-app.get('/api/suppressions', async c => {
+app.get('/api/suppressions', async (c) => {
   const key = c.get('apiKey');
   const q = c.req.query('q')?.toLowerCase() ?? '';
   // A domain-scoped key sees instance-wide entries plus its own domain's.
@@ -896,13 +937,13 @@ const mcp = mcpHandler(
   (path, init, c) => Promise.resolve(app.request(path, init, c.env, c.executionCtx)),
   () => 'postey'
 );
-app.post('/api/mcp', c => mcp(c));
-app.post('/mcp', c => mcp(c));
-app.on(['GET', 'DELETE'], ['/api/mcp', '/mcp'], c =>
+app.post('/api/mcp', (c) => mcp(c));
+app.post('/mcp', (c) => mcp(c));
+app.on(['GET', 'DELETE'], ['/api/mcp', '/mcp'], (c) =>
   c.json({ error: 'Method not allowed' }, 405)
 );
 
-app.notFound(c => c.json({ error: 'Not found' }, 404));
+app.notFound((c) => c.json({ error: 'Not found' }, 404));
 app.onError((err, c) => {
   console.error('send worker error:', err);
   return c.json({ error: 'Internal server error' }, 500);

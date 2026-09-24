@@ -107,36 +107,26 @@ async function handleOne(
 
   const message = await matchMessage(env, payload);
   if (!message) {
-    console.warn(`email event ${kind} did not match a message`, payload.messageId, payload.recipient);
+    console.warn(
+      `email event ${kind} did not match a message`,
+      payload.messageId,
+      payload.recipient
+    );
     return;
   }
   const recipient = payload.recipient?.toLowerCase() ?? null;
   const smtp = payload.delivery?.smtpResponse ?? payload.delivery?.smtpStatusCode ?? null;
   const now = Date.now();
 
-  /* Dedupe on Cloudflare's eventId (at-least-once delivery). */
+  /* Dedupe on Cloudflare's eventId (at-least-once delivery). The event row,
+   * the recipient's status and any suppression are written in ONE batch,
+   * which D1 applies atomically: a failure leaves nothing behind, so the
+   * queue's retry reprocesses the event instead of finding its dedupe row
+   * and skipping a bounce that was never applied. */
   const eventRowId = payload.eventId ? `evt_cf_${payload.eventId}` : newId('evt');
-  try {
-    await env.DB.prepare(
-      'INSERT INTO message_events (id, message_id, address, event, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-    )
-      .bind(
-        eventRowId,
-        message.id,
-        recipient,
-        mapped,
-        JSON.stringify({
-          ...(smtp ? { smtp } : {}),
-          ...(payload.delivery?.provider ? { provider: payload.delivery.provider } : {}),
-          ...(payload.bounce?.type ? { bounce: payload.bounce.type } : {}),
-        }),
-        now
-      )
-      .run();
-  } catch (err) {
-    if (err instanceof Error && /UNIQUE/i.test(err.message)) return; // replay
-    throw err;
-  }
+  const seen = await env.DB.prepare('SELECT 1 AS ok FROM message_events WHERE id = ?')
+    .bind(eventRowId)
+    .first<{ ok: number }>();
 
   /* Per-recipient status. Complaints keep 'delivered' (the mail arrived). */
   const recipientStatus =
@@ -149,23 +139,62 @@ async function handleOne(
           : mapped === 'rejected'
             ? 'suppressed'
             : null;
-  if (recipient && recipientStatus) {
-    await env.DB.prepare(
-      'UPDATE message_recipients SET status = ?, error = ?, updated_at = ? WHERE message_id = ? AND address = ?'
-    )
-      .bind(recipientStatus, mapped === 'delivered' ? null : smtp, now, message.id, recipient)
-      .run();
-    await rollUpMessageStatus(env, message.id, now);
+
+  if (!seen) {
+    const writes: D1PreparedStatement[] = [
+      env.DB.prepare(
+        'INSERT INTO message_events (id, message_id, address, event, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).bind(
+        eventRowId,
+        message.id,
+        recipient,
+        mapped,
+        JSON.stringify({
+          ...(smtp ? { smtp } : {}),
+          ...(payload.delivery?.provider ? { provider: payload.delivery.provider } : {}),
+          ...(payload.bounce?.type ? { bounce: payload.bounce.type } : {}),
+        }),
+        now
+      ),
+    ];
+    if (recipient && recipientStatus) {
+      writes.push(
+        env.DB.prepare(
+          'UPDATE message_recipients SET status = ?, error = ?, updated_at = ? WHERE message_id = ? AND address = ?'
+        ).bind(recipientStatus, mapped === 'delivered' ? null : smtp, now, message.id, recipient)
+      );
+    }
+    /* Suppression: dead addresses and complainers, instance-wide. */
+    if (
+      recipient &&
+      (mapped === 'complained' || (mapped === 'bounced' && payload.bounce?.type !== 'soft'))
+    ) {
+      writes.push(
+        env.DB.prepare(
+          'INSERT INTO suppressions (id, domain_id, address, reason, source_message_id, created_at) VALUES (?, NULL, ?, ?, ?, ?) ON CONFLICT DO NOTHING'
+        ).bind(
+          newId('sup'),
+          recipient,
+          mapped === 'complained' ? 'complaint' : 'hard_bounce',
+          message.id,
+          now
+        )
+      );
+    }
+    try {
+      await env.DB.batch(writes);
+    } catch (err) {
+      // A concurrent delivery of the same event won the insert; its batch
+      // applied everything, so this one is a replay.
+      if (!(err instanceof Error && /UNIQUE/i.test(err.message))) throw err;
+      return;
+    }
   }
 
-  /* Suppression: dead addresses and complainers, instance-wide. */
-  if (recipient && (mapped === 'complained' || (mapped === 'bounced' && payload.bounce?.type !== 'soft'))) {
-    await env.DB.prepare(
-      'INSERT INTO suppressions (id, domain_id, address, reason, source_message_id, created_at) VALUES (?, NULL, ?, ?, ?, ?) ON CONFLICT DO NOTHING'
-    )
-      .bind(newId('sup'), recipient, mapped === 'complained' ? 'complaint' : 'hard_bounce', message.id, now)
-      .run();
-  }
+  // Recomputed from the recipient rows, so running it again is harmless -
+  // and a replay after a failed rollup finishes the job.
+  if (recipient && recipientStatus) await rollUpMessageStatus(env, message.id, now);
+  if (seen) return; // replay: its webhooks already went out
 
   /* Truthful webhooks for terminal outcomes; deferrals stay log-only. */
   if (mapped !== 'deferred') {
@@ -179,11 +208,13 @@ async function handleOne(
 /** All recipients settled → message status reflects the worst/best outcome. */
 async function rollUpMessageStatus(env: Bindings, messageId: string, now: number): Promise<void> {
   const rows = (
-    await env.DB.prepare('SELECT status, COUNT(*) AS n FROM message_recipients WHERE message_id = ? GROUP BY status')
+    await env.DB.prepare(
+      'SELECT status, COUNT(*) AS n FROM message_recipients WHERE message_id = ? GROUP BY status'
+    )
       .bind(messageId)
       .all<{ status: string; n: number }>()
   ).results;
-  const count = (s: string): number => rows.find(r => r.status === s)?.n ?? 0;
+  const count = (s: string): number => rows.find((r) => r.status === s)?.n ?? 0;
   const total = rows.reduce((sum, r) => sum + r.n, 0);
   const delivered = count('delivered');
   const negative = count('bounced') + count('failed');
