@@ -12,7 +12,13 @@
  *  3. Everything else is rejected so senders learn the mailbox is unattended.
  */
 import PostalMime from 'postal-mime';
-import { newId, notifyInboxHub, signWebhook, type WebhookEvent } from '@postey/shared';
+import {
+  fanOutWebhook,
+  newId,
+  notifyInboxHub,
+  type WebhookEvent,
+  type WebhookJob,
+} from '@postey/shared';
 
 type Bindings = {
   DB: D1Database;
@@ -20,6 +26,8 @@ type Bindings = {
   ENVIRONMENT: string;
   /** Dashboard worker's live-updates hub; absent until the wizard updates both workers. */
   INBOX_HUB?: DurableObjectNamespace;
+  /** Producer on the events queue for webhook jobs (see @postey/shared). */
+  WEBHOOKS?: Queue<WebhookJob>;
 };
 
 export default {
@@ -97,17 +105,30 @@ async function storeInbound(
   let parentId: string | null = null;
   // The thread root: the parent's thread if this is a reply, else this mail.
   let threadId = id;
-  for (const ref of refIds) {
+  // One indexed lookup for every form of every reference (with and without
+  // angle brackets); the earliest reference that matches wins, so
+  // In-Reply-To beats older References.
+  const forms = refIds.map((ref) => {
     const bare = ref.replace(/^<|>$/g, '');
-    const hit = await env.DB.prepare(
-      'SELECT id, thread_id FROM messages WHERE provider_message_id IN (?, ?, ?) LIMIT 1'
-    )
-      .bind(ref, `<${bare}>`, bare)
-      .first<{ id: string; thread_id: string | null }>();
-    if (hit) {
-      parentId = hit.id;
-      threadId = hit.thread_id ?? hit.id;
-      break;
+    return [ref, `<${bare}>`, bare];
+  });
+  const keys = [...new Set(forms.flat())];
+  if (keys.length) {
+    const hits = (
+      await env.DB.prepare(
+        `SELECT id, thread_id, provider_message_id FROM messages
+         WHERE provider_message_id IN (${keys.map(() => '?').join(', ')})`
+      )
+        .bind(...keys)
+        .all<{ id: string; thread_id: string | null; provider_message_id: string }>()
+    ).results;
+    for (const f of forms) {
+      const hit = hits.find((h) => f.includes(h.provider_message_id));
+      if (hit) {
+        parentId = hit.id;
+        threadId = hit.thread_id ?? hit.id;
+        break;
+      }
     }
   }
 
@@ -268,79 +289,17 @@ async function markReceiving(env: Bindings, domainName: string): Promise<void> {
   }
 }
 
-/** Signed email.reply.received webhooks - same contract as the send worker's
- *  dispatcher (Postey-Signature HMAC of the raw body). */
+/** email.reply.received webhooks - same fan-out and signing as the send
+ *  worker's (fanOutWebhook in @postey/shared). */
 async function dispatchReplyWebhook(
   env: Bindings,
   ctx: ExecutionContext,
   data: WebhookEvent['data']
 ): Promise<void> {
-  const hooks = (
-    await env.DB.prepare(
-      'SELECT id, url, secret, events_json FROM webhooks WHERE enabled = 1'
-    ).all<{
-      id: string;
-      url: string;
-      secret: string;
-      events_json: string;
-    }>()
-  ).results.filter((h) => {
-    try {
-      const events = JSON.parse(h.events_json) as string[];
-      return events.includes('email.reply.received') || events.includes('*');
-    } catch {
-      return false;
-    }
-  });
-  if (hooks.length === 0) return;
-
   const payload: WebhookEvent = {
     type: 'email.reply.received',
     created_at: new Date().toISOString(),
     data,
   };
-  const body = JSON.stringify(payload);
-
-  ctx.waitUntil(
-    Promise.all(
-      hooks.map(async (hook) => {
-        let responseCode: number | null = null;
-        let ok = false;
-        for (let attempt = 1; attempt <= 3 && !ok; attempt++) {
-          try {
-            const res = await fetch(hook.url, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Postey-Signature': await signWebhook(hook.secret, body),
-                'Postey-Event': payload.type,
-              },
-              body,
-              signal: AbortSignal.timeout(10_000),
-            });
-            responseCode = res.status;
-            ok = res.ok;
-          } catch {
-            responseCode = null;
-          }
-          if (!ok && attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
-        }
-        await env.DB.prepare(
-          'INSERT INTO webhook_deliveries (id, webhook_id, event_id, event_type, status, attempts, response_code, last_attempt_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-        )
-          .bind(
-            newId('whd'),
-            hook.id,
-            newId('evt'),
-            payload.type,
-            ok ? 'delivered' : 'failed',
-            ok ? 1 : 3,
-            responseCode,
-            Date.now()
-          )
-          .run()
-          .catch(() => undefined);
-      })
-    )
-  );
+  await fanOutWebhook(env, ctx, payload.type, payload);
 }

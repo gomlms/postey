@@ -519,6 +519,9 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
         { type: 'r2_bucket', name: 'BODIES', bucket_name: N.bucket },
         { type: 'send_email', name: 'EMAIL' },
         { type: 'plain_text', name: 'ENVIRONMENT', text: 'production' },
+        // Webhook jobs ride the events queue this worker consumes, so
+        // retries are durable and never outlive a request.
+        { type: 'queue', name: 'WEBHOOKS', queue_name: N.eventsQueue },
       ],
     });
     await attachConsumer(ctx, cf, eventsQueueId, N.sendWorker);
@@ -590,6 +593,7 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
         { type: 'd1', name: 'DB', id: d1Id },
         { type: 'r2_bucket', name: 'BODIES', bucket_name: N.bucket },
         { type: 'plain_text', name: 'ENVIRONMENT', text: 'production' },
+        { type: 'queue', name: 'WEBHOOKS', queue_name: N.eventsQueue },
         // Live inbox updates: pokes the dashboard worker's hub when mail
         // lands. Cross-script, so the dashboard worker must exist first.
         {

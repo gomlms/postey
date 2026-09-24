@@ -951,7 +951,7 @@ app.onError((err, c) => {
 
 export default {
   fetch: app.fetch,
-  // The events queue receives Cloudflare's Email Sending lifecycle events.
-  // (Delivery itself is inline; there is no send queue.)
+  // The events queue carries Cloudflare's Email Sending lifecycle events and
+  // Postey's own webhook jobs. (Delivery itself is inline; no send queue.)
   queue: handleEmailEvents,
 };

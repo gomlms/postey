@@ -934,6 +934,20 @@ function ReceivingCard({
   );
 }
 
+/** What changes when setup moves forward, for the poll's backoff. */
+const progressSignature = (d: DomainRow): string =>
+  [
+    d.status,
+    d.dns_ready,
+    d.verify?.at,
+    d.receiving.state,
+    d.receiving.mx,
+    d.receiving.test.sent_at,
+    d.receiving.seen_at,
+    d.address_count,
+    d.events_seen,
+  ].join('|');
+
 /* ── page ──────────────────────────────────────────────────────────── */
 
 function DomainPage(): ReactElement {
@@ -946,14 +960,23 @@ function DomainPage(): ReactElement {
     queryFn: () => api.get<{ email: string }>('/api/me'),
     retry: false,
   });
+  const lastProgress = useRef({ sig: '', at: Date.now() });
   const detail = useQuery({
     queryKey: ['domain-setup', id],
     queryFn: () => api.get<SetupDetail>(`/api/domains/${id}/setup`),
+    /* Fast while something is moving, then back off: a setup nobody is
+     * working on shouldn't cost DNS lookups every 5 s forever. Coming back
+     * to the tab refetches at once (see onVisible below). */
     refetchInterval: (q) => {
       const v = q.state.data?.domain;
-      return v && !v.in_setup && !testInFlight(v) ? false : 5000;
+      if (!v) return 5000;
+      if (testInFlight(v)) return 5000;
+      if (!v.in_setup) return false;
+      const sig = progressSignature(v);
+      if (sig !== lastProgress.current.sig) lastProgress.current = { sig, at: Date.now() };
+      const quiet = Date.now() - lastProgress.current.at;
+      return quiet < 2 * 60_000 ? 5000 : quiet < 10 * 60_000 ? 15_000 : 60_000;
     },
-    refetchIntervalInBackground: true,
   });
   const refresh = (): void => {
     void qc.invalidateQueries({ queryKey: ['domain-setup', id] });

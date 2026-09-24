@@ -280,3 +280,185 @@ export async function notifyInboxHub<Id>(
     console.error('inbox hub notify failed:', err);
   }
 }
+
+/* ── webhook delivery ────────────────────────────────────────────────
+ * Every webhook event fans out to the matching enabled webhooks. Each one
+ * becomes a job on the instance's events queue (the WEBHOOKS producer
+ * binding), which the send worker consumes with delayed retries - so a
+ * slow or failing endpoint never outlives a request's waitUntil budget and
+ * its delivery row is always written. Instances whose workers don't have
+ * the binding yet deliver inline, as before, within the waitUntil budget. */
+
+/** Structural D1 view (no workers-types dependency). */
+export interface WebhookDb {
+  prepare(query: string): {
+    bind(...values: unknown[]): {
+      all<T = unknown>(): Promise<{ results: T[] }>;
+      first<T = unknown>(): Promise<T | null>;
+      run(): Promise<unknown>;
+    };
+  };
+}
+
+export interface WebhookProducer {
+  sendBatch(messages: { body: WebhookJob }[]): Promise<unknown>;
+}
+
+export interface WebhookJob {
+  kind: 'webhook';
+  webhook_id: string;
+  /** Stable across retries, so receivers can dedupe. */
+  event_id: string;
+  type: string;
+  body: string;
+}
+
+export interface WebhookJobMessage {
+  body: WebhookJob;
+  attempts: number;
+  ack(): void;
+  retry(options?: { delaySeconds?: number }): void;
+}
+
+/** Attempts per event; the queue consumers allow at least this many. */
+export const WEBHOOK_ATTEMPTS = 4;
+/** Wait before attempt 2, 3, 4. */
+const RETRY_DELAYS = [30, 120, 600];
+
+export function isWebhookJob(body: unknown): body is WebhookJob {
+  return (body as { kind?: unknown } | null)?.kind === 'webhook';
+}
+
+/** One POST, 10 s cap. The status code, or null when unreachable. */
+async function postWebhook(
+  hook: { url: string; secret: string },
+  type: string,
+  eventId: string,
+  body: string
+): Promise<number | null> {
+  try {
+    const res = await fetch(hook.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Postey-Signature': await signWebhook(hook.secret, body),
+        'Postey-Event': type,
+        'Postey-Event-Id': eventId,
+      },
+      body,
+      signal: AbortSignal.timeout(10_000),
+    });
+    return res.status;
+  } catch {
+    return null;
+  }
+}
+
+async function recordDelivery(
+  db: WebhookDb,
+  job: WebhookJob,
+  ok: boolean,
+  attempts: number,
+  code: number | null
+): Promise<void> {
+  await db
+    .prepare(
+      'INSERT INTO webhook_deliveries (id, webhook_id, event_id, event_type, status, attempts, response_code, last_attempt_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+    .bind(
+      newId('whd'),
+      job.webhook_id,
+      job.event_id,
+      job.type,
+      ok ? 'delivered' : 'failed',
+      attempts,
+      code,
+      Date.now()
+    )
+    .run()
+    .catch((err) => console.error('webhook delivery log failed:', err));
+}
+
+/** Finds the webhooks subscribed to `type` and hands each a job. */
+export async function fanOutWebhook(
+  env: { DB: WebhookDb; WEBHOOKS?: WebhookProducer },
+  ctx: { waitUntil(p: Promise<unknown>): void },
+  type: string,
+  payload: unknown
+): Promise<void> {
+  const hooks = (
+    await env.DB.prepare('SELECT id, url, secret, events_json FROM webhooks WHERE enabled = 1')
+      .bind()
+      .all<{ id: string; url: string; secret: string; events_json: string }>()
+  ).results.filter((h) => {
+    try {
+      const events = JSON.parse(h.events_json) as string[];
+      return events.includes(type) || events.includes('*');
+    } catch {
+      return false;
+    }
+  });
+  if (hooks.length === 0) return;
+  const body = JSON.stringify(payload);
+  const jobs: WebhookJob[] = hooks.map((h) => ({
+    kind: 'webhook',
+    webhook_id: h.id,
+    event_id: newId('evt'),
+    type,
+    body,
+  }));
+
+  if (env.WEBHOOKS) {
+    try {
+      await env.WEBHOOKS.sendBatch(jobs.map((job) => ({ body: job })));
+      return;
+    } catch (err) {
+      console.error('webhook enqueue failed, delivering inline:', err);
+    }
+  }
+  // Inline fallback: 3 attempts, 8 s each, 1 s + 2 s apart - at most ~27 s,
+  // inside waitUntil's budget, so the delivery row is always written.
+  ctx.waitUntil(
+    Promise.all(
+      jobs.map(async (job) => {
+        const hook = hooks.find((h) => h.id === job.webhook_id)!;
+        let code: number | null = null;
+        let attempt = 0;
+        while (attempt < 3) {
+          attempt++;
+          code = await postWebhook(hook, job.type, job.event_id, job.body);
+          if (code !== null && code >= 200 && code < 300) break;
+          if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1000));
+        }
+        await recordDelivery(
+          env.DB,
+          job,
+          code !== null && code >= 200 && code < 300,
+          attempt,
+          code
+        );
+      })
+    )
+  );
+}
+
+/** Queue consumer side: one attempt per delivery, retried with backoff. */
+export async function processWebhookJob(db: WebhookDb, msg: WebhookJobMessage): Promise<void> {
+  const job = msg.body;
+  const hook = await db
+    .prepare('SELECT url, secret FROM webhooks WHERE id = ? AND enabled = 1')
+    .bind(job.webhook_id)
+    .first<{ url: string; secret: string }>();
+  if (!hook) {
+    msg.ack(); // deleted or disabled since: nothing to deliver
+    return;
+  }
+  const code = await postWebhook(hook, job.type, job.event_id, job.body);
+  const ok = code !== null && code >= 200 && code < 300;
+  if (ok || msg.attempts >= WEBHOOK_ATTEMPTS) {
+    await recordDelivery(db, job, ok, msg.attempts, code);
+    msg.ack();
+    return;
+  }
+  msg.retry({ delaySeconds: RETRY_DELAYS[msg.attempts - 1] ?? 600 });
+}

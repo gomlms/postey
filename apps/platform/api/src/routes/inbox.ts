@@ -173,34 +173,43 @@ interface InboundListRow {
  * root and the URL for a thread never changes as it grows. Newest 300
  * inbound mails per view are considered - plenty for a list that shows 50. */
 const THREAD_SCAN = 300;
-const THREAD_LIST_SQL = `
-  SELECT m.id, COALESCE(m.thread_id, m.id) AS root_id, m.address_id, m.from_email, m.from_name,
-         m.to_email, m.subject, m.snippet, m.reply_to_message_id, m.read_at, m.created_at
-  FROM inbox_messages m
-  WHERE (?1 IS NULL OR m.address_id = ?1)
-  ORDER BY m.created_at DESC LIMIT ?2`;
+// Two statements rather than `(?1 IS NULL OR address_id = ?1)`, which
+// SQLite can't serve from idx_inbox_messages_address.
+const THREAD_COLS = `m.id, COALESCE(m.thread_id, m.id) AS root_id, m.address_id, m.from_email,
+  m.from_name, m.to_email, m.subject, m.snippet, m.reply_to_message_id, m.read_at, m.created_at`;
+const THREAD_LIST_ALL = `SELECT ${THREAD_COLS} FROM inbox_messages m
+  ORDER BY m.created_at DESC LIMIT ?`;
+const THREAD_LIST_ADDRESS = `SELECT ${THREAD_COLS} FROM inbox_messages m
+  WHERE m.address_id = ? ORDER BY m.created_at DESC LIMIT ?`;
 
 const stripReply = (subject: string): string => subject.replace(/^\s*((re|fwd?|fw)\s*:\s*)+/i, '');
 
 app.get('/inbox/messages', async (c) => {
   const addressId = c.req.query('address_id') || null;
   const limit = Math.min(Number(c.req.query('limit') ?? 50), 100);
-  const inbound = await c.env.DB.prepare(THREAD_LIST_SQL)
-    .bind(addressId, THREAD_SCAN)
-    .all<InboundListRow>();
+  const inbound = await (
+    addressId
+      ? c.env.DB.prepare(THREAD_LIST_ADDRESS).bind(addressId, THREAD_SCAN)
+      : c.env.DB.prepare(THREAD_LIST_ALL).bind(THREAD_SCAN)
+  ).all<InboundListRow>();
 
   /* Our replies inside these threads: they move a thread's "last activity"
    * and tell the list whether the ball is in our court or theirs. */
   const inboundIds = inbound.results.map((r) => r.id);
   const ourReplies = new Map<string, { created_at: number; status: string }>();
-  for (let i = 0; i < inboundIds.length; i += 50) {
-    const slice = inboundIds.slice(i, i + 50);
-    const rs = await c.env.DB.prepare(
-      `SELECT in_reply_to_inbox_id AS inb, created_at, status FROM messages
-       WHERE in_reply_to_inbox_id IN (${slice.map(() => '?').join(', ')})`
+  const slices: string[][] = [];
+  for (let i = 0; i < inboundIds.length; i += 50) slices.push(inboundIds.slice(i, i + 50));
+  const replyRows = await Promise.all(
+    slices.map((slice) =>
+      c.env.DB.prepare(
+        `SELECT in_reply_to_inbox_id AS inb, created_at, status FROM messages
+         WHERE in_reply_to_inbox_id IN (${slice.map(() => '?').join(', ')})`
+      )
+        .bind(...slice)
+        .all<{ inb: string; created_at: number; status: string }>()
     )
-      .bind(...slice)
-      .all<{ inb: string; created_at: number; status: string }>();
+  );
+  for (const rs of replyRows) {
     for (const r of rs.results) {
       const prev = ourReplies.get(r.inb);
       if (!prev || Number(r.created_at) > prev.created_at) {

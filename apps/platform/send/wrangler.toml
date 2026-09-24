@@ -27,6 +27,11 @@ max_retries = 3
 max_batch_timeout = 2
 
 # Local dev simulates sends unless remote = true is added.
+# Webhook jobs ride the events queue; the send worker consumes them.
+[[queues.producers]]
+binding = "WEBHOOKS"
+queue = "postey-events-dev"
+
 [[send_email]]
 name = "EMAIL"
 

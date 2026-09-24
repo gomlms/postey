@@ -55,19 +55,23 @@ async function fillZones(c: Ctx, views: DomainView[]): Promise<void> {
 }
 
 /* The list carries everything a row needs: capability state, and for
- * domains still being set up, how far along they are. Loading it also
- * advances every domain in setup (capped), so progress continues whenever
- * the dashboard is open, with or without the checklist. */
+ * domains still being set up, how far along they are. A plain read by
+ * default - every dropdown in the dashboard loads it. `?advance=1` (the
+ * Domains page, polled while anything is in setup) also fills zones and
+ * advances every domain in setup (capped), which takes DNS lookups and
+ * can send verification/test emails. */
 app.get('/domains', async (c) => {
   const views = await loadRows(c);
-  await fillZones(c, views);
-  const email = c.get('user')?.email;
-  await Promise.all(
-    views
-      .filter((v) => v.in_setup)
-      .slice(0, 10)
-      .map((v) => advance(c.env, v, { userEmail: email }))
-  );
+  if (c.req.query('advance') === '1') {
+    await fillZones(c, views);
+    const email = c.get('user')?.email;
+    await Promise.all(
+      views
+        .filter((v) => v.in_setup)
+        .slice(0, 10)
+        .map((v) => advance(c.env, v, { userEmail: email }))
+    );
+  }
   return c.json({ data: views });
 });
 

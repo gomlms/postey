@@ -154,10 +154,11 @@ function DomainsPage(): ReactElement {
   const search = Route.useSearch();
   const navigate = useNavigate();
   const domains = useQuery({
-    queryKey: ['domains'],
-    queryFn: () => api.get<DomainRow[]>('/api/domains'),
-    // Loading the list advances every domain in setup, so keep loading it
-    // while any is in progress.
+    // Only this page asks the server to advance setup (DNS checks, the
+    // verification and test emails); dropdowns elsewhere read ['domains'].
+    // Keep loading it while any domain is in setup.
+    queryKey: ['domains', 'advance'],
+    queryFn: () => api.get<DomainRow[]>('/api/domains?advance=1'),
     refetchInterval: (q) => (q.state.data?.some((d) => d.in_setup) ? 30_000 : false),
   });
   /* Active and pending share one pill: a freshly added domain is pending,

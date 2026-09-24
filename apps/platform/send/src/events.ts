@@ -11,7 +11,13 @@
  * Events are at-least-once: each carries an eventId we use as the
  * message_events primary key, so replays dedupe on the UNIQUE constraint.
  */
-import { newId, type EventType } from '@postey/shared';
+import {
+  isWebhookJob,
+  newId,
+  processWebhookJob,
+  type EventType,
+  type WebhookJobMessage,
+} from '@postey/shared';
 import type { Bindings } from './types';
 import { dispatchWebhooks } from './deliver';
 
@@ -57,6 +63,16 @@ export async function handleEmailEvents(
   ctx: ExecutionContext
 ): Promise<void> {
   for (const msg of batch.messages) {
+    // The same queue carries webhook jobs (see fanOutWebhook in shared).
+    if (isWebhookJob(msg.body)) {
+      try {
+        await processWebhookJob(env.DB, msg as unknown as WebhookJobMessage);
+      } catch (err) {
+        console.error('webhook job failed:', err);
+        msg.retry({ delaySeconds: 60 });
+      }
+      continue;
+    }
     try {
       await handleOne(msg.body as EmailSendingEvent, env, ctx);
       msg.ack();

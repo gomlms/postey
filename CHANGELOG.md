@@ -6,6 +6,14 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Changed
+
+- Faster lookups as your history grows. Seven new indexes cover queries that used to scan whole tables: matching delivery events to their email, the suppression check on every send, threading replies, the inbox list, and the Overview's in-flight count. The update applies them automatically.
+- Most dashboard pages load faster. The domain list is a plain database read everywhere it fills a dropdown. Only the Domains page still asks the server to move setup along, which takes DNS lookups and can send the verification and test emails. A domain's page checks every 5 seconds while its setup is moving, slows to once a minute when nothing changes, and pauses in background tabs.
+- The dashboard downloads less. Each page is its own file, so the first load is about a third smaller (158 → 110 KB gzipped), and the email sanitizer loads only with the Inbox.
+- Webhook retries are durable. Each webhook event is queued and retried up to 4 times over about 12 minutes (after 30 s, 2 min and 10 min), and every outcome is logged. Before, retries had to finish within about 30 seconds of the request, and a slow endpoint could leave no log entry. Each request now carries a Postey-Event-Id header that stays the same across retries, so receivers can drop duplicates. Needs the update from postey.app, which adds the queue binding; until then, webhooks deliver as before.
+- Threading a received reply takes one database query instead of up to ten.
+
 ### Fixed
 
 - Mail to unsubscribe@ on your domains no longer adds the sender to the suppression list. The sender address of an email is easy to fake, so anyone could stop your mail to any address, for every domain. Postey never hands out that address, so no real unsubscribes are lost. Suppressions it already added stay listed with the reason "unsubscribe"; remove any you don't recognise.

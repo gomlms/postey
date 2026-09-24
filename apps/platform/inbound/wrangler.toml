@@ -25,5 +25,10 @@ name = "INBOX_HUB"
 class_name = "InboxHub"
 script_name = "postey-api-dev"
 
+# Webhook jobs ride the events queue; the send worker consumes them.
+[[queues.producers]]
+binding = "WEBHOOKS"
+queue = "postey-events-dev"
+
 [vars]
 ENVIRONMENT = "development"

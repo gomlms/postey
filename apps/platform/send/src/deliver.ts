@@ -7,7 +7,7 @@
  * replaying the failure. Delivery truth (delivered / bounced / complained)
  * still arrives asynchronously via the events queue (events.ts).
  */
-import { newId, signWebhook, type EventType, type WebhookEvent } from '@postey/shared';
+import { fanOutWebhook, newId, type EventType, type WebhookEvent } from '@postey/shared';
 import type { Bindings } from './types';
 
 const PERMANENT_CODES = new Set([
@@ -260,25 +260,6 @@ async function runWebhooks(
   event: EventType,
   extra?: { recipient?: string; detail?: string }
 ): Promise<void> {
-  const hooks = (
-    await env.DB.prepare(
-      'SELECT id, url, secret, events_json FROM webhooks WHERE enabled = 1'
-    ).all<{
-      id: string;
-      url: string;
-      secret: string;
-      events_json: string;
-    }>()
-  ).results.filter((h) => {
-    try {
-      const events = JSON.parse(h.events_json) as string[];
-      return events.includes(`email.${event}`) || events.includes('*');
-    } catch {
-      return false;
-    }
-  });
-  if (hooks.length === 0) return;
-
   const payload: WebhookEvent = {
     type: `email.${event}`,
     created_at: new Date().toISOString(),
@@ -291,49 +272,5 @@ async function runWebhooks(
       ...(row.tags_json ? { tags: JSON.parse(row.tags_json) } : {}),
     },
   };
-  const body = JSON.stringify(payload);
-
-  ctx.waitUntil(
-    Promise.all(
-      hooks.map(async (hook) => {
-        const eventId = newId('evt');
-        let responseCode: number | null = null;
-        let ok = false;
-        for (let attempt = 1; attempt <= 3 && !ok; attempt++) {
-          try {
-            const res = await fetch(hook.url, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Postey-Signature': await signWebhook(hook.secret, body),
-                'Postey-Event': payload.type,
-              },
-              body,
-              signal: AbortSignal.timeout(10_000),
-            });
-            responseCode = res.status;
-            ok = res.ok;
-          } catch {
-            responseCode = null;
-          }
-          if (!ok && attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
-        }
-        await env.DB.prepare(
-          'INSERT INTO webhook_deliveries (id, webhook_id, event_id, event_type, status, attempts, response_code, last_attempt_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-        )
-          .bind(
-            newId('whd'),
-            hook.id,
-            eventId,
-            payload.type,
-            ok ? 'delivered' : 'failed',
-            ok ? 1 : 3,
-            responseCode,
-            Date.now()
-          )
-          .run()
-          .catch(() => undefined);
-      })
-    )
-  );
+  await fanOutWebhook(env, ctx, payload.type, payload);
 }
