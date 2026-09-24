@@ -5,7 +5,21 @@ import { useInstanceConfig } from '@/lib/instance';
 import { api, fmtTime } from '@/lib/api';
 import { lazy, Suspense } from 'react';
 import { Code } from 'lucide-react';
-import { Button, ConfirmDialog, Dropdown, Empty, ErrorNote, Field, FilterChip, Input, Modal, PageHeader, Segmented, Table } from '@/lib/ui';
+import {
+  Button,
+  ConfirmDialog,
+  Dropdown,
+  Empty,
+  ErrorNote,
+  Field,
+  FilterChip,
+  Input,
+  Modal,
+  PageHeader,
+  Segmented,
+  Table,
+  useCopy,
+} from '@/lib/ui';
 
 const CodeEditor = lazy(() => import('@/lib/code-editor'));
 const SNIPPET_LANG = { curl: 'shell', node: 'javascript', python: 'python', mcp: 'shell' } as const;
@@ -68,7 +82,7 @@ claude mcp add --transport http postey ${sendUrl}/api/mcp \\
 
 function SendSnippets({ apiKey }: { apiKey: string | null }): ReactElement {
   const [lang, setLang] = useState<Lang>('curl');
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopy();
   const config = useInstanceConfig();
   const domains = useQuery({
     queryKey: ['domains'],
@@ -77,24 +91,21 @@ function SendSnippets({ apiKey }: { apiKey: string | null }): ReactElement {
 
   const sendUrl = config?.sendUrl ?? 'https://<your-send-worker>';
   const domain =
-    domains.data?.find(d => d.status === 'active')?.name ??
+    domains.data?.find((d) => d.status === 'active')?.name ??
     config?.sendingDomain ??
     'your-domain.com';
   const snippet = buildSnippet(lang, sendUrl, apiKey ?? '<YOUR_API_KEY>', `hello@${domain}`);
 
-  const copy = (): void => {
-    void navigator.clipboard.writeText(snippet).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
-
   return (
     <div className="mt-4">
       <div className="flex items-center justify-between">
-        <Segmented options={['curl', 'node', 'python', 'mcp'] as const} value={lang} onChange={setLang} />
+        <Segmented
+          options={['curl', 'node', 'python', 'mcp'] as const}
+          value={lang}
+          onChange={setLang}
+        />
         <button
-          onClick={copy}
+          onClick={() => copy(snippet)}
           className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
             copied
               ? 'bg-accent-soft text-accent-deep'
@@ -120,15 +131,12 @@ function SendSnippets({ apiKey }: { apiKey: string | null }): ReactElement {
 }
 
 function CopyKey({ value }: { value: string }): ReactElement {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopy();
   return (
     <button
       type="button"
       onClick={() => {
-        void navigator.clipboard.writeText(value).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
+        copy(value);
       }}
       className={`shrink-0 rounded-lg border px-3.5 py-2 text-xs font-bold transition ${
         copied
@@ -162,7 +170,7 @@ function KeysPage(): ReactElement {
     queryKey: ['domains'],
     queryFn: () => api.get<{ id: string; name: string; status: string }[]>('/api/domains'),
   });
-  const scopable = domains.data?.filter(d => d.status === 'active');
+  const scopable = domains.data?.filter((d) => d.status === 'active');
   const [name, setName] = useState('');
   const [domainId, setDomainId] = useState('');
   const [creating, setCreating] = useState(false);
@@ -177,11 +185,11 @@ function KeysPage(): ReactElement {
         name,
         ...(domainId ? { domain_id: domainId } : {}),
       }),
-    onSuccess: data => {
+    onSuccess: (data) => {
       setMinted({
         key: data.key,
         name,
-        scope: scopable?.find(d => d.id === domainId)?.name ?? 'all domains',
+        scope: scopable?.find((d) => d.id === domainId)?.name ?? 'all domains',
       });
       setName('');
       setDomainId('');
@@ -206,8 +214,8 @@ function KeysPage(): ReactElement {
     if (name) create.mutate();
   };
 
-  const activeKeys = keys.data?.filter(k => !k.revoked_at) ?? [];
-  const revokedKeys = keys.data?.filter(k => k.revoked_at) ?? [];
+  const activeKeys = keys.data?.filter((k) => !k.revoked_at) ?? [];
+  const revokedKeys = keys.data?.filter((k) => k.revoked_at) ?? [];
   const visible =
     filter === 'all' ? (keys.data ?? []) : filter === 'active' ? activeKeys : revokedKeys;
 
@@ -265,7 +273,7 @@ function KeysPage(): ReactElement {
 
       {visible.length ? (
         <Table head={['Name', 'Key', 'Scope', 'Last used', '']}>
-          {visible.map(k => (
+          {visible.map((k) => (
             <tr key={k.id} className={k.revoked_at ? 'opacity-50' : ''}>
               <td className="px-4 py-3 font-medium">{k.name}</td>
               <td className="px-4 py-3 font-mono text-xs">{k.key_prefix}…</td>
@@ -290,7 +298,7 @@ function KeysPage(): ReactElement {
           ))}
         </Table>
       ) : (
-        <Empty>
+        <Empty error={keys.error} onRetry={() => void keys.refetch()}>
           {keys.isLoading
             ? 'Loading…'
             : filter === 'active'
@@ -313,7 +321,7 @@ function KeysPage(): ReactElement {
                 autoFocus
                 placeholder="production backend"
                 value={name}
-                onChange={e => setName(e.target.value)}
+                onChange={(e) => setName(e.target.value)}
               />
             </Field>
             <Field label="Scope">
@@ -323,7 +331,7 @@ function KeysPage(): ReactElement {
                 onChange={setDomainId}
                 options={[
                   { value: '', label: 'All domains' },
-                  ...(scopable ?? []).map(d => ({ value: d.id, label: d.name })),
+                  ...(scopable ?? []).map((d) => ({ value: d.id, label: d.name })),
                 ]}
               />
             </Field>
@@ -354,8 +362,13 @@ function KeysPage(): ReactElement {
               {minted.name} created
             </span>
           }
-          sub={minted.scope === 'all domains' ? 'Valid for all domains' : `Scoped to ${minted.scope}`}
+          sub={
+            minted.scope === 'all domains' ? 'Valid for all domains' : `Scoped to ${minted.scope}`
+          }
           onClose={closeCreate}
+          // The key is shown once: a stray click outside or Escape must not
+          // throw it away. Only Done closes this.
+          dismissible={false}
         >
           <div className="mt-4 rounded-xl bg-accent-soft px-4 py-3.5 ring-1 ring-accent/25">
             <p className="text-xs font-semibold text-accent-deep">
@@ -396,8 +409,8 @@ function KeysPage(): ReactElement {
             <dd className="m-0">{fmtTime(revoking.last_used_at)}</dd>
           </dl>
           <p className="mt-3 text-[12.5px] leading-relaxed text-ink-soft">
-            Requests authenticated with this key are rejected immediately - anything still
-            deployed with it stops sending. Emails already sent and their logs are kept.
+            Requests authenticated with this key are rejected immediately - anything still deployed
+            with it stops sending. Emails already sent and their logs are kept.
           </p>
           <ErrorNote error={revoke.error} />
         </ConfirmDialog>
@@ -411,9 +424,9 @@ function KeysPage(): ReactElement {
         >
           <p className="text-[13px] leading-relaxed text-ink-soft">
             POST Resend-shaped payloads to <code className="font-mono text-xs">/api/emails</code>{' '}
-            with any key. Supports templates (template_id + variables), attachments (base64),
-            and idempotency keys - the MCP server tab wires a coding agent to your instance's
-            built-in MCP server.
+            with any key. Supports templates (template_id + variables), attachments (base64), and
+            idempotency keys - the MCP server tab wires a coding agent to your instance's built-in
+            MCP server.
           </p>
           <SendSnippets apiKey={null} />
         </Modal>

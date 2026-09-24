@@ -8,7 +8,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { InstanceConfig } from '@/lib/instance';
-import { Button, ConfirmDialog, ErrorNote } from '@/lib/ui';
+import { Button, ConfirmDialog, ErrorNote, useCopy } from '@/lib/ui';
 
 export interface DomainRow {
   id: string;
@@ -210,17 +210,14 @@ export function ExternalLink({
 }
 
 export function Command({ text }: { text: string }): ReactElement {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopy();
   return (
     <span className="flex w-full min-w-0 items-center gap-2 rounded-[9px] bg-ink-deep py-1 pl-3 pr-1 font-mono text-[10.5px] text-cream">
       <span className="min-w-0 overflow-x-auto whitespace-nowrap py-0.5">{text}</span>
       <button
         type="button"
         onClick={() => {
-          void navigator.clipboard?.writeText(text).then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          });
+          copy(text);
         }}
         className="flex shrink-0 items-center gap-1 rounded-md bg-white/15 px-2 py-1 font-sans text-[10px] font-semibold"
         aria-label="Copy command"
@@ -291,6 +288,13 @@ export function DomainActions({
         qc.invalidateQueries({ queryKey: ['domains'] }),
         qc.invalidateQueries({ queryKey: ['counts'] }),
         qc.invalidateQueries({ queryKey: ['domain-setup', p.d.id] }),
+        // A delete also removes the domain's inbox addresses and mail,
+        // revokes its scoped keys and unscopes its templates.
+        ...(p.kind === 'delete'
+          ? ['inbox-addresses', 'inbox-messages', 'keys', 'templates'].map((key) =>
+              qc.invalidateQueries({ queryKey: [key] })
+            )
+          : []),
       ]);
       return p;
     },

@@ -291,7 +291,7 @@ function DomainsPage(): ReactElement {
           ))}
         </Table>
       ) : (
-        <Empty>
+        <Empty error={domains.error} onRetry={() => void domains.refetch()}>
           {filter === 'all'
             ? 'No domains yet.'
             : filter === 'archived'
@@ -309,7 +309,6 @@ function DomainsPage(): ReactElement {
           }}
         />
       )}
-      <ErrorNote error={domains.error} />
     </div>
   );
 }

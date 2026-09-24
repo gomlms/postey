@@ -3,7 +3,7 @@ import { createFileRoute } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useInstanceConfig } from '@/lib/instance';
 import { api } from '@/lib/api';
-import { Button, Dropdown, ErrorNote, Field, Input, Modal, PageHeader } from '@/lib/ui';
+import { Button, Dropdown, ErrorNote, Field, Input, Modal, PageHeader, useCopy } from '@/lib/ui';
 
 const CodeEditor = lazy(() => import('@/lib/code-editor'));
 
@@ -141,15 +141,12 @@ function buildConfig(
 /* ── small pieces ───────────────────────────────────────────────── */
 
 function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }): ReactElement {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopy();
   return (
     <button
       type="button"
       onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
+        copy(text);
       }}
       className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
         copied
@@ -208,7 +205,7 @@ function McpPage(): ReactElement {
         name,
         ...(domainId ? { domain_id: domainId } : {}),
       }),
-    onSuccess: data => {
+    onSuccess: (data) => {
       setMinted({ id: data.id, key: data.key });
       setKeyId(data.id);
       setCreating(false);
@@ -224,8 +221,8 @@ function McpPage(): ReactElement {
 
   const sendUrl = config?.sendUrl ?? 'https://<your-send-worker>';
   const mcpUrl = `${sendUrl}/api/mcp`;
-  const activeKeys = keys.data?.filter(k => !k.revoked_at) ?? [];
-  const selected = activeKeys.find(k => k.id === keyId);
+  const activeKeys = keys.data?.filter((k) => !k.revoked_at) ?? [];
+  const selected = activeKeys.find((k) => k.id === keyId);
   const keyDone = Boolean(minted || selected);
   const snippetKey = minted
     ? minted.key
@@ -233,7 +230,7 @@ function McpPage(): ReactElement {
       ? `${selected.key_prefix}…  ⟵ paste the full key`
       : '<YOUR_API_KEY>';
   const cfg = buildConfig(client, mcpUrl, snippetKey);
-  const scopable = domains.data?.filter(d => d.status === 'active');
+  const scopable = domains.data?.filter((d) => d.status === 'active');
 
   return (
     <div className="mx-auto max-w-6xl space-y-4">
@@ -273,7 +270,7 @@ function McpPage(): ReactElement {
             <div className="relative pb-6 before:absolute before:-left-[27px] before:bottom-1 before:top-[30px] before:w-0.5 before:bg-line-soft">
               <p className="pt-0.5 text-[13.5px] font-semibold">Choose your client</p>
               <div className="mt-2 flex flex-wrap gap-2">
-                {CLIENTS.map(c => (
+                {CLIENTS.map((c) => (
                   <button
                     key={c.id}
                     type="button"
@@ -299,13 +296,13 @@ function McpPage(): ReactElement {
                   <Dropdown
                     full
                     value={keyId}
-                    onChange={id => {
+                    onChange={(id) => {
                       setKeyId(id);
                       if (minted && id !== minted.id) setMinted(null);
                     }}
                     options={[
                       { value: '', label: 'Select a key…' },
-                      ...activeKeys.map(k => ({
+                      ...activeKeys.map((k) => ({
                         value: k.id,
                         label: `${k.key_prefix}… · ${k.name}`,
                       })),
@@ -318,8 +315,8 @@ function McpPage(): ReactElement {
               </div>
               {!minted && (
                 <p className="mt-2 text-xs leading-relaxed text-ink-soft">
-                  Stored keys are hashed, so an existing key leaves a blank to fill in. Create a
-                  key here to get a paste-ready config.
+                  Stored keys are hashed, so an existing key leaves a blank to fill in. Create a key
+                  here to get a paste-ready config.
                 </p>
               )}
               {minted && (
@@ -392,7 +389,7 @@ function McpPage(): ReactElement {
                 autoFocus
                 placeholder={`mcp-${client}`}
                 value={name}
-                onChange={e => setName(e.target.value)}
+                onChange={(e) => setName(e.target.value)}
               />
             </Field>
             <Field label="Scope">
@@ -402,7 +399,7 @@ function McpPage(): ReactElement {
                 onChange={setDomainId}
                 options={[
                   { value: '', label: 'All domains' },
-                  ...(scopable ?? []).map(d => ({ value: d.id, label: d.name })),
+                  ...(scopable ?? []).map((d) => ({ value: d.id, label: d.name })),
                 ]}
               />
             </Field>

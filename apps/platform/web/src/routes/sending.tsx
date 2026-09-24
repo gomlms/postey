@@ -187,19 +187,12 @@ function Overview(): ReactElement {
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
-      <PageHeader
-        title="Sending overview"
-        sub="What this instance sent, and where it stands."
-        action={
-          <span className="rounded-lg border border-line-soft bg-card px-3 py-1.5 text-[12.5px] font-medium text-ink-soft">
-            Last 14 days
-          </span>
-        }
-      />
+      <PageHeader title="Sending overview" sub="What this instance sent, and where it stands." />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
-          label="Sent today"
+          // Cloudflare's daily cap resets at midnight UTC, so this day does too.
+          label="Sent today (UTC)"
           value={String(d?.sentToday ?? '-')}
           hint={d?.lastSendAt ? `last send ${ago(d.lastSendAt)}` : 'no sends yet'}
         />
@@ -228,7 +221,7 @@ function Overview(): ReactElement {
         {d && d.daily.length > 0 ? (
           <DailyChart daily={d.daily} />
         ) : (
-          <Empty>
+          <Empty error={overview.error} onRetry={() => void overview.refetch()}>
             {overview.isLoading ? (
               'Loading…'
             ) : (

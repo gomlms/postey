@@ -2,8 +2,8 @@ import { lazy, Suspense, useState, type ReactElement, type ReactNode } from 'rea
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Paperclip } from 'lucide-react';
-import { api, fmtTime } from '@/lib/api';
-import { Badge, Card, Segmented, Table } from '@/lib/ui';
+import { api, ApiError, fmtTime, fmtSize } from '@/lib/api';
+import { Badge, Card, Segmented, Table, useCopy } from '@/lib/ui';
 
 const CodeEditor = lazy(() => import('@/lib/code-editor'));
 
@@ -38,11 +38,6 @@ interface MessageDetail {
   } | null;
 }
 
-const fmtSize = (bytes: number): string =>
-  bytes >= 1_048_576
-    ? `${(bytes / 1_048_576).toFixed(1)} MB`
-    : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-
 /** Compact one-liner out of an event's meta_json ({smtp, provider, reason, …}). */
 const metaLine = (raw: string | null): string | null => {
   if (!raw) return null;
@@ -71,15 +66,12 @@ const EVENT_TONE: Record<string, string> = {
 };
 
 function CopyId({ id }: { id: string }): ReactElement {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopy();
   return (
     <button
       type="button"
       onClick={() => {
-        void navigator.clipboard.writeText(id).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
+        copy(id);
       }}
       className={`rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold transition ${
         copied
@@ -101,22 +93,40 @@ function Kv({ label, children }: { label: string; children: ReactNode }): ReactE
   );
 }
 
+/** Statuses that still change as delivery events arrive. */
+const IN_FLIGHT = new Set(['queued', 'sending', 'sent', 'deferred', 'partial']);
+
 function EmailDetail(): ReactElement {
   const { id } = Route.useParams();
   const [view, setView] = useState<'preview' | 'html' | 'text'>('preview');
   const query = useQuery({
     queryKey: ['message', id],
     queryFn: () => api.get<MessageDetail>(`/api/messages/${id}`),
+    // Delivery events keep arriving after the send: keep the page current
+    // until the email settles - or for its first 10 minutes, since without
+    // delivery tracking a status stays 'sent' for good.
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      return d && IN_FLIGHT.has(d.status) && Date.now() - d.created_at < 10 * 60_000 ? 5000 : false;
+    },
   });
   const m = query.data;
   if (!m)
     return (
-      <p className="text-sm text-ink-soft">{query.isLoading ? 'Loading…' : 'Not found.'}</p>
+      <p className="text-sm text-ink-soft">
+        {query.isLoading
+          ? 'Loading…'
+          : query.error instanceof ApiError && query.error.status === 404
+            ? 'No email with this id.'
+            : `Couldn't load this email: ${query.error instanceof Error ? query.error.message : 'unknown error'}`}
+      </p>
     );
 
   const events = [...m.events].reverse();
   const latestMetaFor = (address: string): string | null =>
-    metaLine(events.find(e => e.address?.toLowerCase() === address.toLowerCase())?.meta_json ?? null);
+    metaLine(
+      events.find((e) => e.address?.toLowerCase() === address.toLowerCase())?.meta_json ?? null
+    );
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -197,7 +207,7 @@ function EmailDetail(): ReactElement {
 
           <Card title="Recipients">
             <Table head={['Address', 'Kind', 'Status', 'Detail']}>
-              {m.recipients.map(r => (
+              {m.recipients.map((r) => (
                 <tr key={`${r.kind}-${r.address}`}>
                   <td className="px-4 py-2.5 font-medium">{r.address}</td>
                   <td className="px-4 py-2.5 font-mono text-[10.5px] uppercase text-ink-soft">

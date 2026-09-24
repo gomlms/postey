@@ -550,8 +550,9 @@ function TurnOffReceiving({ d, onDone }: { d: DomainRow; onDone: () => void }): 
           title={`Turn off receiving for ${d.name}?`}
           sub="This cannot be undone."
           confirmLabel="Turn off receiving"
-          confirmWord={f && f.messages > 0 ? d.name : undefined}
-          busy={off.isPending || !f}
+          // Unknown footprint (the count failed): assume there is mail to lose.
+          confirmWord={(f && f.messages > 0) || footprint.error ? d.name : undefined}
+          busy={off.isPending || (!f && !footprint.error)}
           onConfirm={() => off.mutate()}
           onCancel={() => {
             off.reset();

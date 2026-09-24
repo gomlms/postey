@@ -14,6 +14,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import { api } from './api';
+import { useEscapeLayer } from './ui';
 import {
   changelogUrl,
   destroyUrl,
@@ -55,16 +56,10 @@ export function AccountMenu({ email }: { email: string | undefined }): ReactElem
     const onDown = (e: MouseEvent): void => {
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false);
-    };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
+    return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
+  useEscapeLayer(open, () => setOpen(false));
 
   useEffect(() => {
     if (!open) setCheck({ kind: 'idle' });
@@ -287,13 +282,7 @@ function CheckItem({
  */
 function DestroyDialog({ onClose }: { onClose: () => void }): ReactElement {
   const config = useInstanceConfig();
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscapeLayer(true, onClose);
 
   const removed: { label: string; detail: string }[] = [
     { label: 'Three Workers', detail: 'send, dashboard, inbound' },
@@ -326,7 +315,8 @@ function DestroyDialog({ onClose }: { onClose: () => void }): ReactElement {
                   Destroy{' '}
                   <code className="rounded-[5px] bg-paper-deep px-1.5 py-0.5 font-mono text-[14px] font-medium">
                     {config.sendingDomain}
-                  </code>?
+                  </code>
+                  ?
                 </>
               ) : (
                 'Destroy this instance?'

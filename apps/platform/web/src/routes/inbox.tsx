@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MailOpen, MoreHorizontal, Paperclip, SquarePen, Trash2, X } from 'lucide-react';
-import { api, fmtTime, fmtWhen } from '@/lib/api';
+import { api, fmtTime, fmtWhen, fmtSize } from '@/lib/api';
 import { cleanSnippet, EmailBody } from '@/lib/email-view';
 import { LaneChip, receivingLane, type DomainRow } from '@/lib/domains';
 import {
@@ -14,6 +14,7 @@ import {
   Input,
   Modal,
   Skeleton,
+  useEscapeLayer,
 } from '@/lib/ui';
 import type { InboxAddressRow } from './__root';
 
@@ -141,7 +142,8 @@ function InboxPage(): ReactElement {
   // empty right pane to click past. `replace` keeps Back on the previous view.
   useEffect(() => {
     const first = messages.data?.[0];
-    if (!msg && first) {
+    const wide = window.matchMedia('(min-width: 768px)').matches;
+    if (!msg && first && wide) {
       setAutoOpened(first.id);
       void navigate({ search: (prev) => ({ ...prev, msg: first.id }), replace: true });
     }
@@ -174,9 +176,13 @@ function InboxPage(): ReactElement {
     messages.data?.filter((m) => m.direction === 'inbound' && !m.read_at).length ?? 0;
 
   return (
-    <div className="flex h-[calc(100vh-72px)] gap-0 overflow-hidden rounded-2xl border border-line-soft bg-card shadow-[0_1px_2px_rgba(30,25,18,0.04)]">
+    <div className="flex h-[calc(100dvh-100px)] gap-0 overflow-hidden rounded-2xl border border-line-soft bg-card shadow-[0_1px_2px_rgba(30,25,18,0.04)] md:h-[calc(100vh-72px)]">
       {/* message list */}
-      <div className="flex w-[320px] shrink-0 flex-col border-r border-line-soft">
+      <div
+        className={`w-full shrink-0 flex-col border-r border-line-soft md:flex md:w-[320px] ${
+          msg ? 'hidden' : 'flex'
+        }`}
+      >
         <div className="flex items-start justify-between gap-2 border-b border-line-soft px-4 py-3">
           <div className="min-w-0">
             <h1 className="truncate font-mono text-[13.5px] font-semibold text-ink">{title}</h1>
@@ -312,7 +318,20 @@ function InboxPage(): ReactElement {
       </div>
 
       {/* thread */}
-      <div className="min-w-0 flex-1 overflow-y-auto bg-card px-8 py-6">
+      <div
+        className={`min-w-0 flex-1 overflow-y-auto bg-card px-4 py-5 md:block md:px-8 md:py-6 ${
+          msg ? 'block' : 'hidden'
+        }`}
+      >
+        {msg && (
+          <Link
+            to="/inbox"
+            search={addr ? { addr } : {}}
+            className="mb-3 inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-soft md:hidden"
+          >
+            ← {title}
+          </Link>
+        )}
         {msg && detail.data ? (
           <ConversationView key={msg} d={detail.data} />
         ) : msg && detail.isError ? (
@@ -347,6 +366,12 @@ function InboxPage(): ReactElement {
           addresses={addresses.data}
           preferredId={addr}
           onClose={() => setComposing(false)}
+          onSent={(id) => {
+            setComposing(false);
+            void qc.invalidateQueries({ queryKey: ['inbox-messages'] });
+            // Open what was just sent: the clearest "it went".
+            void navigate({ search: (prev) => ({ ...prev, msg: id }) });
+          }}
         />
       )}
 
@@ -432,10 +457,13 @@ function Composer({
   addresses,
   preferredId,
   onClose,
+  onSent,
 }: {
   addresses: InboxAddressRow[];
   preferredId?: string;
   onClose: () => void;
+  /** The new conversation's id, to open it. */
+  onSent: (id: string) => void;
 }): ReactElement {
   const [addressId, setAddressId] = useState(
     preferredId && addresses.some((a) => a.id === preferredId)
@@ -501,9 +529,16 @@ function Composer({
         text,
         ...(files.length ? { attachments: files.map(({ size: _s, ...rest }) => rest) } : {}),
       }),
-    onSuccess: onClose,
+    onSuccess: (data) => onSent(data.id),
   });
   const ready = addressId && to.trim() && subject.trim() && text.trim();
+  // Closing a half-written email asks first.
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const hasDraft = Boolean(to.trim() || subject.trim() || text.trim() || files.length);
+  const requestClose = (): void => {
+    if (hasDraft && !send.isPending) setConfirmDiscard(true);
+    else onClose();
+  };
   const fieldRow = 'flex items-center gap-3 border-b border-line-soft px-4 py-2';
   const label =
     'w-12 shrink-0 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-soft';
@@ -511,13 +546,22 @@ function Composer({
     'w-full bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-soft/45';
 
   return (
-    <div className="fixed bottom-0 right-6 z-40 flex w-[460px] max-w-[calc(100vw-48px)] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-line bg-card shadow-[0_-12px_48px_-12px_rgba(30,25,18,0.4)]">
+    <div className="fixed bottom-0 right-3 z-40 flex w-[460px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-line bg-card shadow-[0_-12px_48px_-12px_rgba(30,25,18,0.4)] md:right-6 md:max-w-[calc(100vw-48px)]">
+      {confirmDiscard && (
+        <ConfirmDialog
+          title="Discard this email?"
+          sub="It hasn't been sent."
+          confirmLabel="Discard"
+          onConfirm={onClose}
+          onCancel={() => setConfirmDiscard(false)}
+        />
+      )}
       <div className="flex items-center justify-between bg-ink-deep px-4 py-2.5">
         <span className="text-[13px] font-semibold text-cream">New email</span>
         <button
           type="button"
           aria-label="Close composer"
-          onClick={onClose}
+          onClick={requestClose}
           className="rounded p-1 text-cream/60 transition hover:text-cream"
         >
           <X className="h-4 w-4" />
@@ -625,11 +669,6 @@ function Composer({
 }
 
 /* ── thread view ─────────────────────────────────────────────────── */
-
-const fmtSize = (bytes: number): string =>
-  bytes >= 1_048_576
-    ? `${(bytes / 1_048_576).toFixed(1)} MB`
-    : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
 /** "SP" for "shiva prasad", "S" for a bare address. */
 const initialsOf = (name: string | null | undefined, email: string): string => {
@@ -827,16 +866,10 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
     const onDown = (e: MouseEvent): void => {
       if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
     };
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMenuOpen(false);
-    };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
+    return () => document.removeEventListener('mousedown', onDown);
   }, [menuOpen]);
+  useEscapeLayer(menuOpen, () => setMenuOpen(false));
   const [confirmSuppress, setConfirmSuppress] = useState(false);
   const [undo, setUndo] = useState<{ id: string | null; address: string } | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);

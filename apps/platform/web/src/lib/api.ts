@@ -24,6 +24,15 @@ async function request<T>(path: string, init?: RequestInit, whole = false): Prom
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     credentials: 'same-origin',
   });
+  // A session that expired while the tab was open: back to sign in, rather
+  // than every page filling up with "Unauthorized".
+  if (
+    res.status === 401 &&
+    !path.startsWith('/api/auth/') &&
+    window.location.pathname !== '/login'
+  ) {
+    window.location.assign('/login');
+  }
   const body = (await res.json().catch(() => null)) as { data?: T; error?: unknown } | null;
   if (!res.ok) throw new ApiError(res.status, errorText(body?.error, res.status));
   return (whole ? body : (body?.data ?? body)) as T;
@@ -82,3 +91,9 @@ export const STATUS_COLORS: Record<string, string> = {
   suppressed: 'bg-ink/10 text-ink-soft',
   canceled: 'bg-ink/10 text-ink-soft',
 };
+
+/** Attachment sizes: "340 KB", "2.4 MB". */
+export const fmtSize = (bytes: number): string =>
+  bytes >= 1_048_576
+    ? `${(bytes / 1_048_576).toFixed(1)} MB`
+    : `${Math.max(1, Math.round(bytes / 1024))} KB`;

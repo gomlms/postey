@@ -15,6 +15,7 @@ import {
   PageHeader,
   Segmented,
   Table,
+  useEscapeLayer,
 } from '@/lib/ui';
 
 export const Route = createFileRoute('/templates')({
@@ -118,15 +119,14 @@ function TestSendModal({
   });
   const [to, setTo] = useState('');
   const [domainId, setDomainId] = useState(
-    domains.some(d => d.id === defaultDomainId) ? defaultDomainId : (domains[0]?.id ?? '')
+    domains.some((d) => d.id === defaultDomainId) ? defaultDomainId : (domains[0]?.id ?? '')
   );
   useEffect(() => {
-    if (me.data?.email) setTo(prev => prev || me.data.email);
+    if (me.data?.email) setTo((prev) => prev || me.data.email);
   }, [me.data]);
 
   const send = useMutation({
-    mutationFn: () =>
-      api.post('/api/test-send', { to, subject, html, text, domain_id: domainId }),
+    mutationFn: () => api.post('/api/test-send', { to, subject, html, text, domain_id: domainId }),
   });
 
   return (
@@ -141,7 +141,7 @@ function TestSendModal({
             type="email"
             placeholder="you@example.com"
             value={to}
-            onChange={e => setTo(e.target.value)}
+            onChange={(e) => setTo(e.target.value)}
           />
         </Field>
         <Field label="From domain">
@@ -150,7 +150,7 @@ function TestSendModal({
               full
               value={domainId}
               onChange={setDomainId}
-              options={domains.map(d => ({ value: d.id, label: d.name }))}
+              options={domains.map((d) => ({ value: d.id, label: d.name }))}
             />
           ) : (
             <p className="rounded-[10px] bg-warn-soft px-3.5 py-2.5 text-xs leading-relaxed text-warn">
@@ -159,9 +159,9 @@ function TestSendModal({
           )}
         </Field>
         <p className="text-xs leading-relaxed text-ink-soft">
-          Arrives with a <b>[Test]</b> subject prefix. Test sends skip the email log and
-          webhooks; sends to your account's verified destination addresses don't count against
-          the daily quota.
+          Arrives with a <b>[Test]</b> subject prefix. Test sends skip the email log and webhooks;
+          sends to your account's verified destination addresses don't count against the daily
+          quota.
         </p>
         <ErrorNote error={send.error} />
         {send.isSuccess && (
@@ -173,10 +173,7 @@ function TestSendModal({
           <Button variant="ghost" onClick={onClose}>
             {send.isSuccess ? 'Done' : 'Cancel'}
           </Button>
-          <Button
-            onClick={() => send.mutate()}
-            disabled={send.isPending || !to || !domains.length}
-          >
+          <Button onClick={() => send.mutate()} disabled={send.isPending || !to || !domains.length}>
             {send.isPending ? 'Sending…' : send.isSuccess ? 'Send again' : 'Send test email'}
           </Button>
         </div>
@@ -209,29 +206,40 @@ function TemplatesPage(): ReactElement {
     queryKey: ['domains'],
     queryFn: () => api.get<{ id: string; name: string; status: string }[]>('/api/domains'),
   });
-  const scopable = domains.data?.filter(d => d.status === 'active') ?? [];
+  const scopable = domains.data?.filter((d) => d.status === 'active') ?? [];
 
   const [editing, setEditing] = useState<TemplateRow | 'new' | null>(null);
   const [form, setForm] = useState(empty);
+  // What the editor opened with, to tell whether closing loses work.
+  const [initial, setInitial] = useState(empty);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const dirty = JSON.stringify(form) !== JSON.stringify(initial);
+  const requestClose = (): void => {
+    if (dirty) setConfirmDiscard(true);
+    else setEditing(null);
+  };
   const [bodyTab, setBodyTab] = useState<'html' | 'text'>('html');
   const [deleting, setDeleting] = useState<TemplateRow | null>(null);
   const [testing, setTesting] = useState(false);
 
   const openNew = (): void => {
     setForm(empty);
+    setInitial(empty);
     setBodyTab('html');
     setEditing('new');
     save.reset();
   };
   const openEdit = (t: TemplateRow): void => {
-    setForm({
+    const loaded = {
       slug: t.slug,
       name: t.name,
       subject: t.subject,
       html: t.html ?? '',
       text: t.text ?? '',
       domain_id: t.domain_id ?? '',
-    });
+    };
+    setForm(loaded);
+    setInitial(loaded);
     setBodyTab('html');
     setEditing(t);
     save.reset();
@@ -264,15 +272,9 @@ function TemplatesPage(): ReactElement {
     },
   });
 
-  // Escape closes the editor (unless a dialog is up - each handles its own).
-  useEffect(() => {
-    if (!editing || deleting || testing) return;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setEditing(null);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [editing, deleting, testing]);
+  // Escape asks to close the editor. Dialogs on top of it, and CodeMirror
+  // dismissing its own autocomplete, take the key first (see useEscapeLayer).
+  useEscapeLayer(Boolean(editing), requestClose);
 
   const previewHtml = useMemo(() => fillVars(form.html), [form.html]);
   const previewSubject = useMemo(() => fillVars(form.subject), [form.subject]);
@@ -287,7 +289,7 @@ function TemplatesPage(): ReactElement {
 
       {templates.data?.length ? (
         <Table head={['Template', 'Subject', 'Scope', 'Version', 'Updated', '']}>
-          {templates.data.map(t => (
+          {templates.data.map((t) => (
             <tr key={t.id}>
               <td className="px-4 py-3">
                 <p className="font-medium">{t.name}</p>
@@ -311,16 +313,16 @@ function TemplatesPage(): ReactElement {
           ))}
         </Table>
       ) : (
-        <Empty>
+        <Empty error={templates.error} onRetry={() => void templates.refetch()}>
           {templates.isLoading ? 'Loading…' : 'No templates yet - create one to send by slug.'}
         </Empty>
       )}
 
       {editing && (
         <div className="fixed inset-0 z-50 bg-[#1c1916]/30 backdrop-blur-[1px]">
-          <div className="absolute inset-3.5 flex flex-col overflow-hidden rounded-[14px] border border-line-soft bg-card shadow-[0_32px_80px_-20px_rgba(30,25,18,0.5)]">
+          <div className="absolute inset-1.5 flex flex-col overflow-hidden rounded-[14px] border border-line-soft bg-card shadow-[0_32px_80px_-20px_rgba(30,25,18,0.5)] md:inset-3.5">
             {/* header */}
-            <div className="flex items-center gap-3.5 border-b border-line-soft px-5 py-3">
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 border-b border-line-soft px-5 py-3">
               <span className="text-sm font-semibold">
                 {editing === 'new' ? 'New template' : `Edit ${(editing as TemplateRow).slug}`}
               </span>
@@ -338,16 +340,23 @@ function TemplatesPage(): ReactElement {
                 >
                   Send test
                 </Button>
-                <Button variant="ghost" onClick={() => setEditing(null)}>
+                <Button variant="ghost" onClick={requestClose}>
                   Cancel
                 </Button>
-                <Button onClick={() => save.mutate()} disabled={save.isPending || !form.slug || !form.name || !form.subject}>
-                  {save.isPending ? 'Saving…' : editing === 'new' ? 'Create template' : 'Save changes'}
+                <Button
+                  onClick={() => save.mutate()}
+                  disabled={save.isPending || !form.slug || !form.name || !form.subject}
+                >
+                  {save.isPending
+                    ? 'Saving…'
+                    : editing === 'new'
+                      ? 'Create template'
+                      : 'Save changes'}
                 </Button>
                 <button
                   type="button"
                   aria-label="Close"
-                  onClick={() => setEditing(null)}
+                  onClick={requestClose}
                   className="rounded-lg p-1.5 text-ink-soft transition hover:bg-paper hover:text-ink"
                 >
                   <X className="h-4 w-4" />
@@ -355,15 +364,15 @@ function TemplatesPage(): ReactElement {
               </div>
             </div>
             {/* body: rail | editor | preview */}
-            <div className="grid min-h-0 flex-1 grid-cols-[280px_1fr_1fr]">
-              <div className="space-y-4 overflow-y-auto border-r border-line-soft bg-paper px-4 py-4">
+            <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[280px_1fr_1fr] lg:overflow-visible">
+              <div className="space-y-4 overflow-y-auto border-b border-line-soft bg-paper px-4 py-4 lg:border-b-0 lg:border-r">
                 {railField(
                   'Slug',
                   <input
                     className={railInput}
                     placeholder="welcome-email"
                     value={form.slug}
-                    onChange={e => setForm(f => ({ ...f, slug: e.target.value }))}
+                    onChange={(e) => setForm((f) => ({ ...f, slug: e.target.value }))}
                   />
                 )}
                 {railField(
@@ -372,7 +381,7 @@ function TemplatesPage(): ReactElement {
                     className={railInput}
                     placeholder="Welcome email"
                     value={form.name}
-                    onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+                    onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                   />
                 )}
                 {railField(
@@ -381,7 +390,7 @@ function TemplatesPage(): ReactElement {
                     className={`${railInput} min-h-[64px] resize-y leading-relaxed`}
                     placeholder="Welcome to {{product}}!"
                     value={form.subject}
-                    onChange={e => setForm(f => ({ ...f, subject: e.target.value }))}
+                    onChange={(e) => setForm((f) => ({ ...f, subject: e.target.value }))}
                   />
                 )}
                 {railField(
@@ -389,17 +398,16 @@ function TemplatesPage(): ReactElement {
                   <Dropdown
                     full
                     value={form.domain_id}
-                    onChange={v => setForm(f => ({ ...f, domain_id: v }))}
+                    onChange={(v) => setForm((f) => ({ ...f, domain_id: v }))}
                     options={[
                       { value: '', label: 'Shared (all domains)' },
-                      ...scopable.map(d => ({ value: d.id, label: d.name })),
+                      ...scopable.map((d) => ({ value: d.id, label: d.name })),
                     ]}
                   />
                 )}
                 <p className="text-[11px] leading-relaxed text-ink-soft">
-                  Variables like{' '}
-                  <span className="font-mono text-accent-deep">{'{{name}}'}</span> are declared
-                  automatically from the body and validated at send time.
+                  Variables like <span className="font-mono text-accent-deep">{'{{name}}'}</span>{' '}
+                  are declared automatically from the body and validated at send time.
                 </p>
               </div>
               <div className="flex min-w-0 flex-col border-r border-line-soft">
@@ -407,7 +415,11 @@ function TemplatesPage(): ReactElement {
                   <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-soft">
                     Body
                   </span>
-                  <Segmented options={['html', 'text'] as const} value={bodyTab} onChange={setBodyTab} />
+                  <Segmented
+                    options={['html', 'text'] as const}
+                    value={bodyTab}
+                    onChange={setBodyTab}
+                  />
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto">
                   <Suspense fallback={<EditorFallback />}>
@@ -415,7 +427,7 @@ function TemplatesPage(): ReactElement {
                       <CodeEditor
                         lang="html"
                         value={form.html}
-                        onChange={v => setForm(f => ({ ...f, html: v }))}
+                        onChange={(v) => setForm((f) => ({ ...f, html: v }))}
                         height="100%"
                         placeholder="<h1>Hi {{name}}</h1>"
                       />
@@ -423,7 +435,7 @@ function TemplatesPage(): ReactElement {
                       <CodeEditor
                         lang="text"
                         value={form.text}
-                        onChange={v => setForm(f => ({ ...f, text: v }))}
+                        onChange={(v) => setForm((f) => ({ ...f, text: v }))}
                         height="100%"
                         placeholder="Hi {{name}}"
                       />
@@ -439,7 +451,9 @@ function TemplatesPage(): ReactElement {
                   <span className="font-mono text-[10px] text-ink-soft">sample values</span>
                 </div>
                 <div className="truncate border-b border-line-soft bg-white px-4 py-2 text-xs font-semibold text-ink">
-                  {previewSubject || <span className="font-normal text-ink-soft">(no subject)</span>}
+                  {previewSubject || (
+                    <span className="font-normal text-ink-soft">(no subject)</span>
+                  )}
                 </div>
                 {form.html ? (
                   <PreviewFrame html={previewHtml} />
@@ -460,10 +474,23 @@ function TemplatesPage(): ReactElement {
           html={form.html.trim() ? previewHtml : null}
           text={form.text.trim() ? fillVars(form.text) : null}
           domains={(domains.data ?? [])
-            .filter(d => d.status === 'active')
-            .map(d => ({ id: d.id, name: d.name }))}
+            .filter((d) => d.status === 'active')
+            .map((d) => ({ id: d.id, name: d.name }))}
           defaultDomainId={form.domain_id}
           onClose={() => setTesting(false)}
+        />
+      )}
+
+      {confirmDiscard && (
+        <ConfirmDialog
+          title="Discard your changes?"
+          sub="They haven't been saved."
+          confirmLabel="Discard changes"
+          onConfirm={() => {
+            setConfirmDiscard(false);
+            setEditing(null);
+          }}
+          onCancel={() => setConfirmDiscard(false)}
         />
       )}
 

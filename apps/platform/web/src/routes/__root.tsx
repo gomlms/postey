@@ -1,4 +1,4 @@
-import { type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { createRootRoute, Link, Outlet, useRouterState, Navigate } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -7,6 +7,7 @@ import {
   Inbox,
   KeyRound,
   LayoutTemplate,
+  Menu,
   Plug,
   Plus,
   Send,
@@ -16,7 +17,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { Skeleton } from '@/lib/ui';
+import { Skeleton, useEscapeLayer } from '@/lib/ui';
 import { AccountMenu } from '@/lib/account-menu';
 import { useInboxLive } from '@/lib/live';
 import { updateUrl, useInstanceConfig, useLatestVersion } from '@/lib/instance';
@@ -35,8 +36,8 @@ interface NavItem {
 
 /* One sidebar for both capabilities. Domains on top (the home page - the one
  * object both capabilities hang off), then the two capabilities in the order
- * they get set up - named exactly as the pills on the Domains page name them
- * - then the developer surface both share. */
+ * they get set up: Sending, and the Inbox that a domain's Receiving card
+ * turns on - then the developer surface both share. */
 const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = [
   {
     label: null,
@@ -156,7 +157,7 @@ function InboxNav({
             {domainName}
           </div>
           <div className="space-y-0.5">
-            {rows.map(a => {
+            {rows.map((a) => {
               const rowActive = active && addr === a.id;
               return (
                 <Link
@@ -189,8 +190,12 @@ function InboxNav({
 /* ── layout ──────────────────────────────────────────────────────── */
 
 function RootLayout(): ReactElement {
-  const path = useRouterState({ select: s => s.location.pathname });
-  const search = useRouterState({ select: s => s.location.search as { addr?: string } });
+  const path = useRouterState({ select: (s) => s.location.pathname });
+  const search = useRouterState({ select: (s) => s.location.search as { addr?: string } });
+  // Below md the sidebar is a drawer behind a menu button.
+  const [navOpen, setNavOpen] = useState(false);
+  useEffect(() => setNavOpen(false), [path, search.addr]);
+  useEscapeLayer(navOpen, () => setNavOpen(false));
   const me = useQuery({
     queryKey: ['me'],
     queryFn: () => api.get<{ email: string }>('/api/me'),
@@ -201,9 +206,8 @@ function RootLayout(): ReactElement {
   // mutate the counted objects.
   const counts = useQuery({
     queryKey: ['counts'],
-    queryFn: () => api.get<{ domains: number; suppressions: number; webhooks: number }>(
-        '/api/counts'
-      ),
+    queryFn: () =>
+      api.get<{ domains: number; suppressions: number; webhooks: number }>('/api/counts'),
     staleTime: 60_000,
     retry: false,
   });
@@ -217,7 +221,7 @@ function RootLayout(): ReactElement {
   // Live inbox updates once signed in (no-op on instances without the hub).
   useInboxLive(Boolean(me.data));
 
-  const inboxUnread = addresses.data?.some(a => a.has_unread) ?? false;
+  const inboxUnread = addresses.data?.some((a) => a.has_unread) ?? false;
   const byDomain = new Map<string, InboxAddressRow[]>();
   for (const a of addresses.data ?? []) {
     byDomain.set(a.domain_name, [...(byDomain.get(a.domain_name) ?? []), a]);
@@ -242,8 +246,33 @@ function RootLayout(): ReactElement {
     }`;
 
   return (
-    <div className="flex min-h-screen">
-      <aside className="sticky top-0 flex h-screen w-[220px] shrink-0 flex-col border-r border-[#ded5c6] bg-paper-deep">
+    <div className="flex min-h-screen flex-col md:flex-row">
+      <div className="sticky top-0 z-30 flex items-center gap-2 border-b border-[#ded5c6] bg-paper-deep px-3 py-2 md:hidden">
+        <button
+          type="button"
+          onClick={() => setNavOpen(true)}
+          aria-label="Open menu"
+          aria-expanded={navOpen}
+          className="rounded-lg p-2 text-ink-soft transition hover:bg-card/55 hover:text-ink"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+        <span className="text-[15px] font-semibold tracking-tight text-ink">
+          postey<span className="text-accent">.</span>
+        </span>
+      </div>
+      {navOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-[#1c1916]/30 md:hidden"
+          onClick={() => setNavOpen(false)}
+          aria-hidden
+        />
+      )}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 flex h-screen w-[240px] shrink-0 flex-col border-r border-[#ded5c6] bg-paper-deep transition-transform duration-200 motion-reduce:transition-none md:sticky md:top-0 md:z-auto md:w-[220px] md:translate-x-0 ${
+          navOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
         <Brand />
         <nav className="flex-1 overflow-y-auto px-3">
           {SECTIONS.map((section, si) => (
@@ -264,7 +293,7 @@ function RootLayout(): ReactElement {
                 />
               ) : (
                 <div className="space-y-0.5">
-                  {section.items.map(item => {
+                  {section.items.map((item) => {
                     const active = path.startsWith(item.to);
                     const count = item.countKey ? counts.data?.[item.countKey] : undefined;
                     return (
@@ -289,7 +318,7 @@ function RootLayout(): ReactElement {
         <UpdatePill />
         <AccountMenu email={me.data?.email} />
       </aside>
-      <main className="min-w-0 flex-1 px-10 py-9">
+      <main className="min-w-0 flex-1 px-4 py-5 md:px-10 md:py-9">
         <Outlet />
       </main>
     </div>

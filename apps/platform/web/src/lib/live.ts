@@ -6,9 +6,13 @@ import { useQueryClient } from '@tanstack/react-query';
  * in the instance's InboxHub Durable Object. When mail lands (or another tab
  * composes or replies) the hub sends an event and we invalidate the inbox
  * queries, so lists, badges and the open thread refresh without polling.
- * Reconnects with backoff; silently does nothing on instances that predate
- * the hub (the upgrade request gets a 501 and we stop).
+ * Reconnects with backoff. A failed upgrade (instances that predate the
+ * hub answer 501; an expired session 401) surfaces only as code 1006, the
+ * same as a dropped network - so after a few attempts in a row that never
+ * opened, we stop instead of retrying every 30 s forever. A connection that
+ * opened and later dropped always reconnects.
  */
+const MAX_FAILED_OPENS = 5;
 export function useInboxLive(enabled: boolean): void {
   const qc = useQueryClient();
   useEffect(() => {
@@ -17,11 +21,15 @@ export function useInboxLive(enabled: boolean): void {
     let timer: number | undefined;
     let delay = 1000;
     let stopped = false;
+    let failedOpens = 0;
 
     const connect = (): void => {
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
       socket = new WebSocket(`${proto}://${window.location.host}/api/inbox/live`);
+      let opened = false;
       socket.onopen = () => {
+        opened = true;
+        failedOpens = 0;
         delay = 1000;
       };
       socket.onmessage = (e) => {
@@ -42,6 +50,7 @@ export function useInboxLive(enabled: boolean): void {
         // 1008 (policy) and 1003 are how a missing or rejected upgrade
         // surfaces; do not hammer an instance that cannot serve us.
         if (stopped || ev.code === 1008 || ev.code === 1003) return;
+        if (!opened && ++failedOpens >= MAX_FAILED_OPENS) return;
         timer = window.setTimeout(connect, delay);
         delay = Math.min(delay * 2, 30_000);
       };

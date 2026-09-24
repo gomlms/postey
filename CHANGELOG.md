@@ -43,6 +43,20 @@ ships separately and is not listed here.
 - The email log no longer skips emails sent in the same millisecond at a page boundary. While you're paging back through older emails, it stops refreshing every loaded page every 15 seconds.
 - Two setup checks running at once can no longer both send the verification or test email.
 - Turning receiving off on a large inbox deletes files in batches and never removes a message row before its files are gone.
+- Dialogs behave: focus moves into a dialog when it opens, stays inside while you Tab, and returns to where it was when it closes. Escape closes only the topmost thing - a dropdown inside a dialog, then the dialog. Dialogs no longer take on the look of the table row that opened them.
+- Pressing Escape in the template editor no longer throws away your work. With unsaved changes, both Escape and Cancel ask first, and Escape inside the code editor (to close its suggestions) doesn't close the editor at all.
+- The dialog showing a new API key only closes with Done. The key is shown once, and a stray click outside or Escape used to lose it.
+- Dropdowns stay open while you scroll their own list, and work with the arrow keys.
+- A page whose data failed to load says so, with a Try again button, instead of showing "No templates yet" or "Not found".
+- An expired session takes you to sign in instead of filling every page with "Unauthorized".
+- An email's page keeps its status current while delivery events arrive (for up to 10 minutes after sending).
+- Deleting a domain refreshes the sidebar's inbox addresses, and the key and template lists, right away.
+- The dashboard works on a phone: the sidebar becomes a menu, the Inbox shows the list or one conversation with a way back, and the template editor stacks its panels.
+- Sending from the Inbox opens the conversation you just started, and closing a half-written email asks before discarding it.
+- Suppressions search waits until you pause typing and keeps the list on screen while it loads. It also says when only the newest 200 are shown.
+- Live inbox updates stop retrying after a few failed connections instead of trying every 30 seconds forever.
+- Turning receiving off no longer gets stuck on "Working…" when counting the domain's mail fails. It asks you to type the domain name instead.
+- Smaller fixes: confirmations for Archive and Unarchive no longer show a trash icon. The Sending overview's "Last 14 days" label, which looked like a button but wasn't one, is gone. "Sent today" says it counts the UTC day.
 
 ## 0.0.51 - 2026-09-24
 

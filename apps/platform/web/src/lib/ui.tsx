@@ -1,6 +1,121 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, Trash2, X } from 'lucide-react';
+
+/* ── layers: Escape and focus for anything that floats ─────────────────
+ * Every open dialog, drawer, dropdown or editor pushes itself here. Escape
+ * goes to the topmost layer only, so closing a dropdown inside a modal no
+ * longer closes the modal too. */
+const layers: { onEscape: () => void }[] = [];
+let escapeBound = false;
+function bindEscape(): void {
+  if (escapeBound) return;
+  escapeBound = true;
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || layers.length === 0) return;
+    e.preventDefault();
+    layers[layers.length - 1].onEscape();
+  });
+}
+
+/** Registers an Escape handler while `active`; the newest one wins. */
+export function useEscapeLayer(active: boolean, onEscape: () => void): void {
+  const handler = useRef(onEscape);
+  handler.current = onEscape;
+  useEffect(() => {
+    if (!active) return;
+    bindEscape();
+    const layer = { onEscape: () => handler.current() };
+    layers.push(layer);
+    return () => {
+      const i = layers.indexOf(layer);
+      if (i >= 0) layers.splice(i, 1);
+    };
+  }, [active]);
+}
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Keeps Tab inside `ref` while mounted, focuses into it on open (unless
+ *  something inside already took focus, e.g. autoFocus), and hands focus
+ *  back to whatever had it on close. */
+function useFocusTrap(ref: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const before = document.activeElement as HTMLElement | null;
+    if (!el.contains(document.activeElement)) {
+      const first = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].find(
+        (n) => !n.hasAttribute('data-dialog-close')
+      );
+      (first ?? el).focus();
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Tab') return;
+      const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+        (n) => n.offsetParent !== null
+      );
+      if (items.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    el.addEventListener('keydown', onKey);
+    return () => {
+      el.removeEventListener('keydown', onKey);
+      if (before && document.contains(before)) before.focus();
+    };
+  }, [ref]);
+}
+
+/** A floating layer rendered into <body>: out of any table row's opacity or
+ *  stacking context, with Escape, backdrop click and a focus trap. With
+ *  `dismissible: false` only an explicit button closes it. */
+function Layer({
+  onClose,
+  dismissible = true,
+  backdrop,
+  children,
+}: {
+  onClose: () => void;
+  dismissible?: boolean;
+  backdrop: string;
+  children: ReactNode;
+}): ReactElement {
+  useEscapeLayer(true, () => {
+    if (dismissible) onClose();
+  });
+  return createPortal(
+    <div
+      className={backdrop}
+      onMouseDown={(e) => {
+        if (dismissible && e.target === e.currentTarget) onClose();
+      }}
+    >
+      {children}
+    </div>,
+    document.body
+  );
+}
 import { STATUS_COLORS } from './api';
 
 /** Consistent page header: title, optional one-line description, action slot. */
@@ -147,12 +262,12 @@ export function Dropdown<T extends string>({
   const [rect, setRect] = useState<DOMRect | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const selected = options.find(o => o.value === value) ?? options[0];
+  const selected = options.find((o) => o.value === value) ?? options[0];
 
   const toggle = (): void => {
     const r = rootRef.current?.getBoundingClientRect();
     if (r) setRect(r);
-    setOpen(v => !v);
+    setOpen((v) => !v);
   };
 
   useEffect(() => {
@@ -161,21 +276,36 @@ export function Dropdown<T extends string>({
       const t = e.target as Node;
       if (!rootRef.current?.contains(t) && !listRef.current?.contains(t)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false);
+    // The page scrolling moves the trigger away from the fixed listbox, so
+    // that closes it - but scrolling the listbox itself must not.
+    const onMove = (e: Event): void => {
+      if (listRef.current?.contains(e.target as Node)) return;
+      setOpen(false);
     };
-    const onMove = (): void => setOpen(false);
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
     window.addEventListener('scroll', onMove, true);
     window.addEventListener('resize', onMove);
     return () => {
       document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
       window.removeEventListener('scroll', onMove, true);
       window.removeEventListener('resize', onMove);
     };
   }, [open]);
+  useEscapeLayer(open, () => setOpen(false));
+  // Keyboard: arrows move between options, Enter/Space picks (native button).
+  useEffect(() => {
+    if (!open) return;
+    const current = listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    (current ?? listRef.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
+  }, [open]);
+  const onListKey = (e: React.KeyboardEvent): void => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const items = [...(listRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const next = e.key === 'ArrowDown' ? Math.min(i + 1, items.length - 1) : Math.max(i - 1, 0);
+    items[next]?.focus();
+  };
 
   // The listbox portals to <body> with fixed positioning so it never gets
   // clipped by overflow containers (modals, rails). Flips upward when the
@@ -202,14 +332,18 @@ export function Dropdown<T extends string>({
         className={`flex items-center gap-1.5 whitespace-nowrap rounded-[10px] border px-3 py-2 text-[13px] font-medium transition ${
           full ? 'w-full justify-between' : ''
         } ${
-          open ? 'border-accent/50 bg-card text-ink ring-2 ring-accent/15' : 'border-line bg-card text-ink hover:bg-paper'
+          open
+            ? 'border-accent/50 bg-card text-ink ring-2 ring-accent/15'
+            : 'border-line bg-card text-ink hover:bg-paper'
         }`}
       >
         <span className="flex min-w-0 items-center gap-1.5 truncate">
           {label && <span className="font-normal text-ink-soft">{label}</span>}
           {selected?.label}
         </span>
-        <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-ink-soft transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 text-ink-soft transition-transform ${open ? 'rotate-180' : ''}`}
+        />
       </button>
       {open &&
         rect &&
@@ -217,10 +351,11 @@ export function Dropdown<T extends string>({
           <div
             ref={listRef}
             role="listbox"
+            onKeyDown={onListKey}
             style={listStyle()}
             className="z-[70] max-h-[280px] min-w-[180px] overflow-y-auto rounded-xl border border-line-soft bg-card p-1.5 shadow-[0_16px_40px_-12px_rgba(30,25,18,0.25)]"
           >
-            {options.map(o => (
+            {options.map((o) => (
               <button
                 key={o.value}
                 type="button"
@@ -230,12 +365,16 @@ export function Dropdown<T extends string>({
                   onChange(o.value);
                   setOpen(false);
                 }}
-                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition ${
-                  o.value === value ? 'font-semibold text-ink' : 'text-ink-soft hover:bg-paper hover:text-ink'
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] outline-none transition focus-visible:bg-paper ${
+                  o.value === value
+                    ? 'font-semibold text-ink'
+                    : 'text-ink-soft hover:bg-paper hover:text-ink'
                 }`}
               >
                 <span className="min-w-0 flex-1 truncate">{o.label}</span>
-                {o.hint && <span className="font-mono text-[10.5px] text-ink-soft/70">{o.hint}</span>}
+                {o.hint && (
+                  <span className="font-mono text-[10.5px] text-ink-soft/70">{o.hint}</span>
+                )}
                 {o.value === value && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
               </button>
             ))}
@@ -258,13 +397,15 @@ export function Segmented<T extends string>({
 }): ReactElement {
   return (
     <div className="flex gap-0.5 rounded-full border border-line-soft bg-paper p-0.5 text-xs font-semibold">
-      {options.map(v => (
+      {options.map((v) => (
         <button
           key={v}
           type="button"
           onClick={() => onChange(v)}
           className={`rounded-full px-3 py-1 transition ${
-            value === v ? 'bg-card text-ink shadow-[0_1px_2px_rgba(30,25,18,0.08)]' : 'text-ink-soft hover:text-ink'
+            value === v
+              ? 'bg-card text-ink shadow-[0_1px_2px_rgba(30,25,18,0.08)]'
+              : 'text-ink-soft hover:text-ink'
           }`}
         >
           {v}
@@ -327,7 +468,33 @@ export function Skeleton({
   );
 }
 
-export function Empty({ children }: { children: ReactNode }): ReactElement {
+/** Empty state. With an `error` it says what failed instead - a request
+ *  that failed must never look like "nothing here yet". */
+export function Empty({
+  children,
+  error,
+  onRetry,
+}: {
+  children: ReactNode;
+  error?: unknown;
+  onRetry?: () => void;
+}): ReactElement {
+  if (error) {
+    return (
+      <div className="rounded-2xl border border-dashed border-bad/40 bg-bad-soft/40 px-6 py-10 text-center text-sm text-bad">
+        <p>Couldn't load this: {error instanceof Error ? error.message : String(error)}</p>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="mt-3 rounded-[10px] border border-bad/25 bg-card px-4 py-1.5 text-[13px] font-medium text-bad transition hover:bg-bad-soft/60"
+          >
+            Try again
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="rounded-2xl border border-dashed border-line bg-card/50 py-14 text-center text-sm text-ink-soft">
       {children}
@@ -354,9 +521,7 @@ export function FilterChip({
       type="button"
       onClick={onClick}
       className={`flex items-center gap-2 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-[12.5px] font-semibold transition ${
-        active
-          ? 'border-ink bg-ink text-white'
-          : 'border-line bg-card text-ink-soft hover:text-ink'
+        active ? 'border-ink bg-ink text-white' : 'border-line bg-card text-ink-soft hover:text-ink'
       }`}
     >
       {dot && <span className={`h-[7px] w-[7px] rounded-full ${dot}`} />}
@@ -368,55 +533,60 @@ export function FilterChip({
   );
 }
 
-/** Centered modal panel. Escape and backdrop clicks close it. */
+/** Centered modal panel. Escape and backdrop clicks close it, unless
+ *  `dismissible` is false (something the user must not lose by accident). */
 export function Modal({
   title,
   sub,
   children,
   onClose,
+  dismissible = true,
 }: {
   title: ReactNode;
   sub?: ReactNode;
   children: ReactNode;
   onClose: () => void;
+  dismissible?: boolean;
 }): ReactElement {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
+  const ref = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(ref);
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1916]/40 p-4 backdrop-blur-[1.5px]"
-      onMouseDown={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Layer
+      onClose={onClose}
+      dismissible={dismissible}
+      backdrop="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1916]/40 p-4 backdrop-blur-[1.5px]"
     >
       <div
+        ref={ref}
         role="dialog"
         aria-modal="true"
-        className="max-h-[92vh] w-full max-w-[620px] overflow-y-auto rounded-2xl border border-line-soft bg-card p-6 shadow-[0_32px_80px_-20px_rgba(30,25,18,0.5)]"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="max-h-[92vh] w-full max-w-[620px] overflow-y-auto rounded-2xl border border-line-soft bg-card p-6 shadow-[0_32px_80px_-20px_rgba(30,25,18,0.5)] outline-none"
       >
         <div className="mb-3 flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-[15.5px] font-semibold text-ink">{title}</h2>
+            <h2 id={titleId} className="text-[15.5px] font-semibold text-ink">
+              {title}
+            </h2>
             {sub && <p className="mt-0.5 text-xs text-ink-soft">{sub}</p>}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="rounded-lg p-1.5 text-ink-soft transition hover:bg-paper hover:text-ink"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {dismissible && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              data-dialog-close
+              className="rounded-lg p-1.5 text-ink-soft transition hover:bg-paper hover:text-ink"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
         {children}
       </div>
-    </div>
+    </Layer>
   );
 }
 
@@ -432,35 +602,31 @@ export function Drawer({
   children: ReactNode;
   onClose: () => void;
 }): ReactElement {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
+  const ref = useRef<HTMLElement>(null);
+  const titleId = useId();
+  useFocusTrap(ref);
   return (
-    <div
-      className="fixed inset-0 z-50 bg-[#1c1916]/30 backdrop-blur-[1px]"
-      onMouseDown={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <Layer onClose={onClose} backdrop="fixed inset-0 z-50 bg-[#1c1916]/30 backdrop-blur-[1px]">
       <aside
+        ref={ref}
         role="dialog"
         aria-modal="true"
-        className="fixed inset-y-0 right-0 flex w-full max-w-[400px] flex-col border-l border-line-soft bg-card shadow-[-24px_0_60px_-24px_rgba(30,25,18,0.35)]"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="fixed inset-y-0 right-0 flex w-full max-w-[400px] flex-col border-l border-line-soft bg-card shadow-[-24px_0_60px_-24px_rgba(30,25,18,0.35)] outline-none"
       >
         <div className="flex items-start justify-between gap-3 border-b border-line-soft px-6 py-4">
           <div className="min-w-0">
-            <h2 className="text-[15.5px] font-semibold text-ink">{title}</h2>
+            <h2 id={titleId} className="text-[15.5px] font-semibold text-ink">
+              {title}
+            </h2>
             {sub && <div className="mt-0.5 text-xs text-ink-soft">{sub}</div>}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
+            data-dialog-close
             className="rounded-lg p-1.5 text-ink-soft transition hover:bg-paper hover:text-ink"
           >
             <X className="h-4 w-4" />
@@ -468,7 +634,7 @@ export function Drawer({
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">{children}</div>
       </aside>
-    </div>
+    </Layer>
   );
 }
 
@@ -498,27 +664,22 @@ export function ConfirmDialog({
 }): ReactElement {
   const [typed, setTyped] = useState('');
   const armed = !confirmWord || typed.trim() === confirmWord;
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onCancel();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onCancel]);
+  const ref = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(ref);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1916]/40 backdrop-blur-[1.5px] p-4"
-      onMouseDown={e => {
-        if (e.target === e.currentTarget) onCancel();
-      }}
+    <Layer
+      onClose={onCancel}
+      backdrop="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1916]/40 backdrop-blur-[1.5px] p-4"
     >
       <div
+        ref={ref}
         role="alertdialog"
         aria-modal="true"
-        aria-label={title}
-        className="w-full max-w-[430px] rounded-2xl border border-line-soft bg-card p-6 shadow-[0_32px_80px_-20px_rgba(30,25,18,0.5)]"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="w-full max-w-[430px] rounded-2xl border border-line-soft bg-card p-6 shadow-[0_32px_80px_-20px_rgba(30,25,18,0.5)] outline-none"
       >
         <div className="mb-2.5 flex items-center gap-3">
           <span
@@ -526,10 +687,12 @@ export function ConfirmDialog({
               danger ? 'bg-bad-soft text-bad' : 'bg-accent-soft text-accent-deep'
             }`}
           >
-            <Trash2 className="h-4 w-4" />
+            {danger ? <Trash2 className="h-4 w-4" /> : <CircleAlert className="h-4 w-4" />}
           </span>
           <div>
-            <h2 className="text-[15.5px] font-semibold text-ink">{title}</h2>
+            <h2 id={titleId} className="text-[15.5px] font-semibold text-ink">
+              {title}
+            </h2>
             {sub && <p className="text-xs text-ink-soft">{sub}</p>}
           </div>
         </div>
@@ -545,7 +708,7 @@ export function ConfirmDialog({
             <input
               id="confirm-word"
               value={typed}
-              onChange={e => setTyped(e.target.value)}
+              onChange={(e) => setTyped(e.target.value)}
               placeholder={confirmWord}
               autoComplete="off"
               autoFocus
@@ -573,8 +736,33 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </Layer>
   );
+}
+
+/** Copy-to-clipboard with a short "Copied" state. When the clipboard is
+ *  refused (insecure origin, permissions), the state never flips, so the
+ *  button doesn't claim a copy that didn't happen. */
+export function useCopy(): { copied: boolean; copy: (text: string) => void } {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    []
+  );
+  const copy = (text: string): void => {
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopied(true);
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => undefined);
+  };
+  return { copied, copy };
 }
 
 export function ErrorNote({ error }: { error: unknown }): ReactElement | null {

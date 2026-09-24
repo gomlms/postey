@@ -16,6 +16,7 @@ import {
   PageHeader,
   Segmented,
   Table,
+  useCopy,
 } from '@/lib/ui';
 
 const CodeEditor = lazy(() => import('@/lib/code-editor'));
@@ -72,7 +73,7 @@ def verify_postey(raw_body: bytes, signature_header: str | None) -> bool:
 
 function VerifySnippet(): ReactElement {
   const [lang, setLang] = useState<VerifyLang>('node');
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopy();
   const snippet = VERIFY_SNIPPETS[lang];
   return (
     <div>
@@ -81,10 +82,7 @@ function VerifySnippet(): ReactElement {
         <button
           type="button"
           onClick={() => {
-            void navigator.clipboard.writeText(snippet).then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            });
+            copy(snippet);
           }}
           className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
             copied
@@ -166,11 +164,10 @@ const useDeliveries = (hookId: string) =>
 function DeliveryTicks({ hookId }: { hookId: string }): ReactElement {
   const deliveries = useDeliveries(hookId);
   const recent = (deliveries.data ?? []).slice(0, 8).reverse();
-  if (!recent.length)
-    return <span className="text-[11px] text-ink-soft">no deliveries yet</span>;
+  if (!recent.length) return <span className="text-[11px] text-ink-soft">no deliveries yet</span>;
   return (
     <span className="inline-flex items-center gap-[3px]">
-      {recent.map(d => (
+      {recent.map((d) => (
         <span
           key={d.id}
           title={`${d.event_type ?? 'event'} · ${d.response_code ?? 'no response'}`}
@@ -191,7 +188,7 @@ function DisabledBadge(): ReactElement {
 
 function SecretRow({ secret }: { secret: string }): ReactElement {
   const [revealed, setRevealed] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopy();
   const btn =
     'rounded-[7px] border border-line bg-card px-2.5 py-1 text-[11px] font-bold text-ink-soft transition hover:text-ink';
   return (
@@ -199,16 +196,13 @@ function SecretRow({ secret }: { secret: string }): ReactElement {
       <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-soft">
         {revealed ? secret : `${secret.slice(0, 6)}${'•'.repeat(16)}`}
       </code>
-      <button type="button" onClick={() => setRevealed(v => !v)} className={btn}>
+      <button type="button" onClick={() => setRevealed((v) => !v)} className={btn}>
         {revealed ? 'Hide' : 'Reveal'}
       </button>
       <button
         type="button"
         onClick={() => {
-          void navigator.clipboard.writeText(secret).then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          });
+          copy(secret);
         }}
         className={`${btn} ${copied ? 'border-accent/40 text-accent-deep' : ''}`}
       >
@@ -289,7 +283,7 @@ function WebhookDrawer({
               t.ok ? 'bg-ok-soft text-ok' : 'bg-bad-soft text-bad'
             }`}
           >
-            {t.ok ? '✓' : '✗'} {t.event} · {t.response_code ?? (t.error ?? 'no response')} ·{' '}
+            {t.ok ? '✓' : '✗'} {t.event} · {t.response_code ?? t.error ?? 'no response'} ·{' '}
             {t.duration_ms}ms
           </p>
         )}
@@ -297,8 +291,9 @@ function WebhookDrawer({
         <DrawerSection title="Signing secret">
           <SecretRow secret={h.secret} />
           <p className="mt-2 text-[11px] leading-relaxed text-ink-soft">
-            Every delivery carries a <code className="font-mono text-[10.5px]">Postey-Signature</code>{' '}
-            header: HMAC-SHA256 of the raw body with this secret, hex, prefixed{' '}
+            Every delivery carries a{' '}
+            <code className="font-mono text-[10.5px]">Postey-Signature</code> header: HMAC-SHA256 of
+            the raw body with this secret, hex, prefixed{' '}
             <code className="font-mono text-[10.5px]">sha256=</code> (plus a{' '}
             <code className="font-mono text-[10.5px]">Postey-Event</code> header naming the event).
           </p>
@@ -308,7 +303,7 @@ function WebhookDrawer({
         </DrawerSection>
         <DrawerSection title="Subscribed events">
           <div className="flex flex-wrap gap-1">
-            {eventsOf(h).map(ev => (
+            {eventsOf(h).map((ev) => (
               <span
                 key={ev}
                 className="rounded-full border border-line-soft bg-paper px-2.5 py-0.5 font-mono text-[10px] text-ink-soft"
@@ -321,7 +316,7 @@ function WebhookDrawer({
         <DrawerSection title="Recent deliveries">
           {deliveries.data?.length ? (
             <div className="divide-y divide-[#efe9df]">
-              {deliveries.data.slice(0, 20).map(d => (
+              {deliveries.data.slice(0, 20).map((d) => (
                 <div key={d.id} className="flex items-center gap-2.5 py-2 text-xs">
                   <span
                     className={`h-[7px] w-[7px] shrink-0 rounded-full ${d.status === 'delivered' ? 'bg-ok' : 'bg-bad'}`}
@@ -364,7 +359,7 @@ function WebhooksPage(): ReactElement {
   const [inspectingId, setInspectingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<WebhookRow | null>(null);
 
-  const inspecting = hooks.data?.find(h => h.id === inspectingId) ?? null;
+  const inspecting = hooks.data?.find((h) => h.id === inspectingId) ?? null;
 
   const refresh = (): void => {
     void qc.invalidateQueries({ queryKey: ['webhooks'] });
@@ -375,7 +370,7 @@ function WebhooksPage(): ReactElement {
       editing === 'new'
         ? api.post<{ id: string; secret: string }>('/api/webhooks', { url, events })
         : api.put(`/api/webhooks/${(editing as WebhookRow).id}`, { url, events }),
-    onSuccess: data => {
+    onSuccess: (data) => {
       // After creating, open the drawer so the signing secret is right there.
       if (editing === 'new') setInspectingId((data as { id: string }).id);
       setEditing(null);
@@ -424,7 +419,7 @@ function WebhooksPage(): ReactElement {
 
       {hooks.data?.length ? (
         <Table head={['Endpoint', 'Events', 'Last deliveries', 'Status', '']}>
-          {hooks.data.map(h => (
+          {hooks.data.map((h) => (
             <tr
               key={h.id}
               onClick={() => setInspectingId(h.id)}
@@ -437,13 +432,17 @@ function WebhooksPage(): ReactElement {
               <td className="px-4 py-3">
                 <DeliveryTicks hookId={h.id} />
               </td>
-              <td className="px-4 py-3">{h.enabled ? <Badge status="active" /> : <DisabledBadge />}</td>
+              <td className="px-4 py-3">
+                {h.enabled ? <Badge status="active" /> : <DisabledBadge />}
+              </td>
               <td className="px-4 py-3 text-right text-ink-soft">›</td>
             </tr>
           ))}
         </Table>
       ) : (
-        <Empty>{hooks.isLoading ? 'Loading…' : 'No webhooks configured.'}</Empty>
+        <Empty error={hooks.error} onRetry={() => void hooks.refetch()}>
+          {hooks.isLoading ? 'Loading…' : 'No webhooks configured.'}
+        </Empty>
       )}
 
       {inspecting && !deleting && (
@@ -475,7 +474,7 @@ function WebhooksPage(): ReactElement {
                 className="font-mono text-[13px]"
                 placeholder="https://api.yourapp.com/postey"
                 value={url}
-                onChange={e => setUrl(e.target.value)}
+                onChange={(e) => setUrl(e.target.value)}
               />
             </Field>
             <div>
@@ -494,14 +493,14 @@ function WebhooksPage(): ReactElement {
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                {ALL_EVENTS.map(ev => {
+                {ALL_EVENTS.map((ev) => {
                   const on = events.includes(ev);
                   return (
                     <button
                       key={ev}
                       type="button"
                       onClick={() =>
-                        setEvents(list => (on ? list.filter(x => x !== ev) : [...list, ev]))
+                        setEvents((list) => (on ? list.filter((x) => x !== ev) : [...list, ev]))
                       }
                       className={`flex items-center gap-2.5 rounded-[10px] border px-3 py-2 text-left font-mono text-xs transition ${
                         on
@@ -524,9 +523,8 @@ function WebhooksPage(): ReactElement {
             </div>
             {editing === 'new' && (
               <p className="text-xs leading-relaxed text-ink-soft">
-                A signing secret is generated on create and shown in the endpoint's details -
-                verify the <code className="font-mono text-[11px]">Postey-Signature</code> header
-                with it.
+                A signing secret is generated on create and shown in the endpoint's details - verify
+                the <code className="font-mono text-[11px]">Postey-Signature</code> header with it.
               </p>
             )}
             <ErrorNote error={save.error} />

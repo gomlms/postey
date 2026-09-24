@@ -273,7 +273,7 @@ function EmailsPage(): ReactElement {
           ))}
         </Table>
       ) : (
-        <Empty>
+        <Empty error={messages.error} onRetry={() => void messages.refetch()}>
           {messages.isLoading
             ? 'Loading…'
             : total === 0 && !qDebounced && !status

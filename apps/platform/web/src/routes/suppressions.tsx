@@ -1,6 +1,6 @@
-import { useState, type ReactElement, type FormEvent } from 'react';
+import { useEffect, useState, type ReactElement, type FormEvent } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import { api, fmtTime } from '@/lib/api';
 import {
@@ -63,6 +63,9 @@ const REMOVE_WARNING: Record<string, string> = {
     'This recipient reported your email as spam. Emailing them again without their consent is very likely to trigger another complaint and damage deliverability for the whole domain.',
 };
 
+/** Rows the API returns per request (resources.ts LIMIT). */
+const SUPPRESSION_PAGE = 200;
+
 function SuppressionsPage(): ReactElement {
   const qc = useQueryClient();
   const [q, setQ] = useState('');
@@ -72,12 +75,20 @@ function SuppressionsPage(): ReactElement {
   const [domainId, setDomainId] = useState('');
   const [removing, setRemoving] = useState<SuppressionRow | null>(null);
 
+  // Search after a pause in typing, and keep the current rows on screen
+  // meanwhile instead of flashing skeletons on every keystroke.
+  const [qDebounced, setQDebounced] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setQDebounced(q.trim()), 250);
+    return () => clearTimeout(t);
+  }, [q]);
   const rows = useQuery({
-    queryKey: ['suppressions', q, reason],
+    queryKey: ['suppressions', qDebounced, reason],
     queryFn: () =>
       api.get<SuppressionRow[]>(
-        `/api/suppressions?q=${encodeURIComponent(q)}&reason=${encodeURIComponent(reason)}`
+        `/api/suppressions?q=${encodeURIComponent(qDebounced)}&reason=${encodeURIComponent(reason)}`
       ),
+    placeholderData: keepPreviousData,
   });
   const counts = useQuery({
     queryKey: ['suppression-counts'],
@@ -213,46 +224,55 @@ function SuppressionsPage(): ReactElement {
           ))}
         </Table>
       ) : rows.data?.length ? (
-        <Table head={['Address', 'Reason', 'Scope', 'Source', 'Added', '']}>
-          {rows.data.map((s) => (
-            <tr
-              key={s.id}
-              aria-busy={remove.isPending && remove.variables === s.id}
-              className={`transition ${remove.isPending && remove.variables === s.id ? 'opacity-45' : ''}`}
-            >
-              <td className="px-4 py-3 font-medium">{s.address}</td>
-              <td className="px-4 py-3">
-                <ReasonBadge reason={s.reason} />
-              </td>
-              <td className="px-4 py-3 text-xs text-ink-soft">{s.domain_name ?? 'all domains'}</td>
-              <td className="px-4 py-3">
-                {s.source_message_id ? (
-                  <Link
-                    to="/emails/$id"
-                    params={{ id: s.source_message_id }}
-                    className="font-mono text-[10.5px] text-accent-deep hover:underline"
+        <>
+          <Table head={['Address', 'Reason', 'Scope', 'Source', 'Added', '']}>
+            {rows.data.map((s) => (
+              <tr
+                key={s.id}
+                aria-busy={remove.isPending && remove.variables === s.id}
+                className={`transition ${remove.isPending && remove.variables === s.id ? 'opacity-45' : ''}`}
+              >
+                <td className="px-4 py-3 font-medium">{s.address}</td>
+                <td className="px-4 py-3">
+                  <ReasonBadge reason={s.reason} />
+                </td>
+                <td className="px-4 py-3 text-xs text-ink-soft">
+                  {s.domain_name ?? 'all domains'}
+                </td>
+                <td className="px-4 py-3">
+                  {s.source_message_id ? (
+                    <Link
+                      to="/emails/$id"
+                      params={{ id: s.source_message_id }}
+                      className="font-mono text-[10.5px] text-accent-deep hover:underline"
+                    >
+                      {s.source_message_id.slice(0, 8)}…
+                    </Link>
+                  ) : (
+                    <span className="font-mono text-[10.5px] text-ink-soft">-</span>
+                  )}
+                </td>
+                <td className="px-4 py-3 text-xs text-ink-soft">{fmtTime(s.created_at)}</td>
+                <td className="px-4 py-3 text-right">
+                  <Button
+                    variant="danger"
+                    onClick={() => onRemove(s)}
+                    disabled={remove.isPending && remove.variables === s.id}
                   >
-                    {s.source_message_id.slice(0, 8)}…
-                  </Link>
-                ) : (
-                  <span className="font-mono text-[10.5px] text-ink-soft">-</span>
-                )}
-              </td>
-              <td className="px-4 py-3 text-xs text-ink-soft">{fmtTime(s.created_at)}</td>
-              <td className="px-4 py-3 text-right">
-                <Button
-                  variant="danger"
-                  onClick={() => onRemove(s)}
-                  disabled={remove.isPending && remove.variables === s.id}
-                >
-                  {remove.isPending && remove.variables === s.id ? 'Removing…' : 'Remove'}
-                </Button>
-              </td>
-            </tr>
-          ))}
-        </Table>
+                    {remove.isPending && remove.variables === s.id ? 'Removing…' : 'Remove'}
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </Table>
+          {rows.data.length >= SUPPRESSION_PAGE && (
+            <p className="text-center text-xs text-ink-soft">
+              Showing the newest {SUPPRESSION_PAGE}. Search for an address to find older ones.
+            </p>
+          )}
+        </>
       ) : (
-        <Empty>
+        <Empty error={rows.error} onRetry={() => void rows.refetch()}>
           {q || reason ? 'No suppressions match these filters.' : 'No suppressed addresses.'}
         </Empty>
       )}
