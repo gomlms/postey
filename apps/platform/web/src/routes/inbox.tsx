@@ -4,8 +4,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MailOpen, MoreHorizontal, Paperclip, SquarePen, Trash2, X } from 'lucide-react';
 import { api, fmtTime, fmtWhen } from '@/lib/api';
 import { cleanSnippet, EmailBody } from '@/lib/email-view';
-import { ReceivingChecks } from '@/lib/receiving';
-import { Button, ConfirmDialog, Dropdown, ErrorNote, Field, Input, Modal, Skeleton } from '@/lib/ui';
+import { LaneChip, receivingLane, type DomainRow } from '@/lib/domains';
+import {
+  Button,
+  ConfirmDialog,
+  Dropdown,
+  ErrorNote,
+  Field,
+  Input,
+  Modal,
+  Skeleton,
+} from '@/lib/ui';
 import type { InboxAddressRow } from './__root';
 
 interface InboxSearch {
@@ -88,8 +97,7 @@ function InboxPage(): ReactElement {
   });
   const messages = useQuery({
     queryKey: ['inbox-messages', addr ?? 'all'],
-    queryFn: () =>
-      api.get<MessageRow[]>(`/api/inbox/messages${addr ? `?address_id=${addr}` : ''}`),
+    queryFn: () => api.get<MessageRow[]>(`/api/inbox/messages${addr ? `?address_id=${addr}` : ''}`),
     staleTime: 10_000,
   });
   const detail = useQuery({
@@ -110,11 +118,11 @@ function InboxPage(): ReactElement {
   useEffect(() => {
     const first = messages.data?.[0];
     if (!msg && first) {
-      void navigate({ search: prev => ({ ...prev, msg: first.id }), replace: true });
+      void navigate({ search: (prev) => ({ ...prev, msg: first.id }), replace: true });
     }
   }, [msg, messages.data, navigate]);
 
-  const selectedAddress = addresses.data?.find(a => a.id === addr);
+  const selectedAddress = addresses.data?.find((a) => a.id === addr);
   const title = selectedAddress
     ? `${selectedAddress.local_part}@${selectedAddress.domain_name}`
     : 'All mail';
@@ -138,7 +146,7 @@ function InboxPage(): ReactElement {
   });
 
   const unreadCount =
-    messages.data?.filter(m => m.direction === 'inbound' && !m.read_at).length ?? 0;
+    messages.data?.filter((m) => m.direction === 'inbound' && !m.read_at).length ?? 0;
 
   return (
     <div className="flex h-[calc(100vh-72px)] gap-0 overflow-hidden rounded-2xl border border-line-soft bg-card shadow-[0_1px_2px_rgba(30,25,18,0.04)]">
@@ -185,7 +193,7 @@ function InboxPage(): ReactElement {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {messages.data?.length ? (
-            messages.data.map(m => {
+            messages.data.map((m) => {
               const active = m.id === msg;
               const sent = m.direction === 'outbound';
               const unread = !sent && !m.read_at;
@@ -195,7 +203,9 @@ function InboxPage(): ReactElement {
                   to="/inbox"
                   search={{ ...(addr ? { addr } : {}), msg: m.id }}
                   className={`block border-b border-[#efe9df] px-4 py-3 transition ${
-                    active ? 'border-l-[3px] border-l-accent bg-accent-soft pl-[13px]' : 'hover:bg-paper/60'
+                    active
+                      ? 'border-l-[3px] border-l-accent bg-accent-soft pl-[13px]'
+                      : 'hover:bg-paper/60'
                   }`}
                 >
                   <div className="flex items-baseline justify-between gap-2">
@@ -288,7 +298,11 @@ function InboxPage(): ReactElement {
         )}
       </div>
 
-      {creating && <NewAddressModal onClose={() => void navigate({ search: prev => ({ ...prev, new: undefined }) })} />}
+      {creating && (
+        <NewAddressModal
+          onClose={() => void navigate({ search: (prev) => ({ ...prev, new: undefined }) })}
+        />
+      )}
 
       {composing && addresses.data && (
         <Composer
@@ -352,7 +366,7 @@ function ThreadSkeleton(): ReactElement {
         <Skeleton className="h-2.5 w-14" />
       </div>
       <div className="mt-6 space-y-3">
-        {[0, 1].map(i => (
+        {[0, 1].map((i) => (
           <div key={i} className="rounded-[14px] border border-line-soft bg-white px-4.5 py-4">
             <div className="flex items-baseline justify-between gap-3">
               <Skeleton className="h-3.5 w-40" />
@@ -386,7 +400,9 @@ function Composer({
   onClose: () => void;
 }): ReactElement {
   const [addressId, setAddressId] = useState(
-    preferredId && addresses.some(a => a.id === preferredId) ? preferredId : (addresses[0]?.id ?? '')
+    preferredId && addresses.some((a) => a.id === preferredId)
+      ? preferredId
+      : (addresses[0]?.id ?? '')
   );
   const [to, setTo] = useState('');
   const [subject, setSubject] = useState('');
@@ -404,29 +420,34 @@ function Composer({
     let running = current;
     void Promise.all(
       [...list].map(
-        f =>
-          new Promise<{ filename: string; content: string; content_type: string; size: number } | null>(
-            resolve => {
-              running += f.size;
-              if (running > 4 * 1024 * 1024) {
-                setFileError('Attachments are limited to 4 MiB total');
-                resolve(null);
-                return;
-              }
-              const reader = new FileReader();
-              reader.onload = () =>
-                resolve({
-                  filename: f.name,
-                  content: String(reader.result).split(',')[1] ?? '',
-                  content_type: f.type || 'application/octet-stream',
-                  size: f.size,
-                });
-              reader.onerror = () => resolve(null);
-              reader.readAsDataURL(f);
+        (f) =>
+          new Promise<{
+            filename: string;
+            content: string;
+            content_type: string;
+            size: number;
+          } | null>((resolve) => {
+            running += f.size;
+            if (running > 4 * 1024 * 1024) {
+              setFileError('Attachments are limited to 4 MiB total');
+              resolve(null);
+              return;
             }
-          )
+            const reader = new FileReader();
+            reader.onload = () =>
+              resolve({
+                filename: f.name,
+                content: String(reader.result).split(',')[1] ?? '',
+                content_type: f.type || 'application/octet-stream',
+                size: f.size,
+              });
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(f);
+          })
       )
-    ).then(read => setFiles(prev => [...prev, ...read.filter((f): f is NonNullable<typeof f> => f !== null)]));
+    ).then((read) =>
+      setFiles((prev) => [...prev, ...read.filter((f): f is NonNullable<typeof f> => f !== null)])
+    );
     if (fileInput.current) fileInput.current.value = '';
   };
 
@@ -434,18 +455,20 @@ function Composer({
     mutationFn: () =>
       api.post<{ id: string }>('/api/inbox/compose', {
         address_id: addressId,
-        to: to.split(',').map(s => s.trim()).filter(Boolean),
+        to: to
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
         subject: subject.trim(),
         text,
-        ...(files.length
-          ? { attachments: files.map(({ size: _s, ...rest }) => rest) }
-          : {}),
+        ...(files.length ? { attachments: files.map(({ size: _s, ...rest }) => rest) } : {}),
       }),
     onSuccess: onClose,
   });
   const ready = addressId && to.trim() && subject.trim() && text.trim();
   const fieldRow = 'flex items-center gap-3 border-b border-line-soft px-4 py-2';
-  const label = 'w-12 shrink-0 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-soft';
+  const label =
+    'w-12 shrink-0 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-soft';
   const input =
     'w-full bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-soft/45';
 
@@ -467,10 +490,10 @@ function Composer({
         <span className={label}>From</span>
         <select
           value={addressId}
-          onChange={e => setAddressId(e.target.value)}
+          onChange={(e) => setAddressId(e.target.value)}
           className="w-full appearance-none bg-transparent font-mono text-[12.5px] text-ink outline-none"
         >
-          {addresses.map(a => (
+          {addresses.map((a) => (
             <option key={a.id} value={a.id}>
               {a.local_part}@{a.domain_name}
             </option>
@@ -485,7 +508,7 @@ function Composer({
           className={input}
           placeholder="one@example.com, another@example.com"
           value={to}
-          onChange={e => setTo(e.target.value)}
+          onChange={(e) => setTo(e.target.value)}
         />
       </div>
       <div className={fieldRow}>
@@ -495,7 +518,7 @@ function Composer({
           className={input}
           placeholder="Subject"
           value={subject}
-          onChange={e => setSubject(e.target.value)}
+          onChange={(e) => setSubject(e.target.value)}
         />
       </div>
 
@@ -503,7 +526,7 @@ function Composer({
         className="h-[220px] w-full resize-none bg-transparent px-4 py-3 text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink-soft/45"
         placeholder="Write your email…"
         value={text}
-        onChange={e => setText(e.target.value)}
+        onChange={(e) => setText(e.target.value)}
       />
 
       {files.length > 0 && (
@@ -519,7 +542,7 @@ function Composer({
               <button
                 type="button"
                 aria-label={`Remove ${f.filename}`}
-                onClick={() => setFiles(prev => prev.filter((_, j) => j !== i))}
+                onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
                 className="rounded-full p-0.5 text-ink-soft transition hover:bg-paper-deep hover:text-ink"
               >
                 <X className="h-3 w-3" />
@@ -539,7 +562,7 @@ function Composer({
               type="file"
               multiple
               className="hidden"
-              onChange={e => addFiles(e.target.files)}
+              onChange={(e) => addFiles(e.target.files)}
             />
             <button
               type="button"
@@ -575,7 +598,7 @@ const initialsOf = (name: string | null | undefined, email: string): string => {
   const words = (name?.trim() || email.split('@')[0] || '?').split(/[\s._-]+/).filter(Boolean);
   return words
     .slice(0, 2)
-    .map(w => w[0]?.toUpperCase() ?? '')
+    .map((w) => w[0]?.toUpperCase() ?? '')
     .join('');
 };
 
@@ -584,9 +607,7 @@ function Avatar({ side, label }: { side: 'you' | 'them'; label: string }): React
     <span
       aria-hidden
       className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] font-bold ${
-        side === 'you'
-          ? 'bg-accent text-white'
-          : 'border border-line bg-paper-deep text-ink'
+        side === 'you' ? 'bg-accent text-white' : 'border border-line bg-paper-deep text-ink'
       }`}
     >
       {label}
@@ -615,7 +636,7 @@ function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactEle
     }
     return map;
   }, [m]);
-  const files = m.attachments.filter(a => !(a.disposition === 'inline' && a.content_id));
+  const files = m.attachments.filter((a) => !(a.disposition === 'inline' && a.content_id));
 
   return (
     <div
@@ -624,7 +645,10 @@ function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactEle
       }`}
     >
       <div className="flex items-start gap-2.5">
-        <Avatar side={ourSide ? 'you' : 'them'} label={ourSide ? 'Y' : initialsOf(m.from_name, m.from)} />
+        <Avatar
+          side={ourSide ? 'you' : 'them'}
+          label={ourSide ? 'Y' : initialsOf(m.from_name, m.from)}
+        />
         <div className="min-w-0 flex-1">
           <p className="truncate text-[13.5px] leading-5 text-ink">
             <span className="font-semibold">{ourSide ? 'You' : m.from_name || m.from}</span>
@@ -644,7 +668,7 @@ function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactEle
         <EmailBody html={m.html} text={m.text} cidMap={cidMap} />
         {files.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
-            {files.map(a => (
+            {files.map((a) => (
               <a
                 key={a.index}
                 href={attachmentUrl(m, a.index)}
@@ -652,7 +676,9 @@ function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactEle
                 className="flex items-center gap-2 rounded-[10px] border border-line-soft bg-paper px-3 py-1.5 text-xs transition hover:border-accent/40"
               >
                 <Paperclip className="h-3 w-3 shrink-0 text-ink-soft" />
-                <span className="max-w-52 truncate font-semibold text-accent-deep">{a.filename}</span>
+                <span className="max-w-52 truncate font-semibold text-accent-deep">
+                  {a.filename}
+                </span>
                 <span className="font-mono text-[10px] text-ink-soft">{fmtSize(a.size)}</span>
               </a>
             ))}
@@ -660,9 +686,7 @@ function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactEle
         )}
         {ourSide && m.status && (
           <p className="mt-2.5 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-soft">
-            <span
-              className={`inline-block h-1.5 w-1.5 rounded-full ${statusDot(m.status)}`}
-            />
+            <span className={`inline-block h-1.5 w-1.5 rounded-full ${statusDot(m.status)}`} />
             {m.status}
           </p>
         )}
@@ -673,10 +697,10 @@ function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactEle
 
 function ConversationView({ d }: { d: Conversation }): ReactElement {
   const qc = useQueryClient();
-  const latestInbound = [...d.messages].reverse().find(m => m.kind === 'inbound');
+  const latestInbound = [...d.messages].reverse().find((m) => m.kind === 'inbound');
   const root = d.messages[0];
   const last = d.messages[d.messages.length - 1];
-  const anyInbound = d.messages.find(m => m.kind === 'inbound');
+  const anyInbound = d.messages.find((m) => m.kind === 'inbound');
   const themName = anyInbound?.from_name || d.counterpart || null;
   const themEmail = anyInbound?.from ?? d.counterpart ?? null;
   /* The reply goes to whoever the thread is with: the last inbound sender,
@@ -701,30 +725,33 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
     let running = files.reduce((sum, f) => sum + f.size, 0);
     void Promise.all(
       [...list].map(
-        f =>
-          new Promise<{ filename: string; content: string; content_type: string; size: number } | null>(
-            resolve => {
-              running += f.size;
-              if (running > 4 * 1024 * 1024) {
-                setFileError('Attachments are limited to 4 MiB total');
-                resolve(null);
-                return;
-              }
-              const reader = new FileReader();
-              reader.onload = () =>
-                resolve({
-                  filename: f.name,
-                  content: String(reader.result).split(',')[1] ?? '',
-                  content_type: f.type || 'application/octet-stream',
-                  size: f.size,
-                });
-              reader.onerror = () => resolve(null);
-              reader.readAsDataURL(f);
+        (f) =>
+          new Promise<{
+            filename: string;
+            content: string;
+            content_type: string;
+            size: number;
+          } | null>((resolve) => {
+            running += f.size;
+            if (running > 4 * 1024 * 1024) {
+              setFileError('Attachments are limited to 4 MiB total');
+              resolve(null);
+              return;
             }
-          )
+            const reader = new FileReader();
+            reader.onload = () =>
+              resolve({
+                filename: f.name,
+                content: String(reader.result).split(',')[1] ?? '',
+                content_type: f.type || 'application/octet-stream',
+                size: f.size,
+              });
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(f);
+          })
       )
-    ).then(read =>
-      setFiles(prev => [...prev, ...read.filter((f): f is NonNullable<typeof f> => f !== null)])
+    ).then((read) =>
+      setFiles((prev) => [...prev, ...read.filter((f): f is NonNullable<typeof f> => f !== null)])
     );
     if (fileInput.current) fileInput.current.value = '';
   };
@@ -775,16 +802,19 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
   const [confirmSuppress, setConfirmSuppress] = useState(false);
   const [undo, setUndo] = useState<{ id: string | null; address: string } | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (undoTimer.current) clearTimeout(undoTimer.current);
-  }, []);
+  useEffect(
+    () => () => {
+      if (undoTimer.current) clearTimeout(undoTimer.current);
+    },
+    []
+  );
   const suppress = useMutation({
     mutationFn: () =>
       api.post<{ ok: boolean; id: string | null }>('/api/suppressions', {
         address: d.counterpart,
         reason: 'manual',
       }),
-    onSuccess: res => {
+    onSuccess: (res) => {
       setConfirmSuppress(false);
       void qc.invalidateQueries({ queryKey: ['suppressions'] });
       void qc.invalidateQueries({ queryKey: ['suppression-counts'] });
@@ -820,8 +850,8 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
     <article className="mx-auto max-w-3xl">
       <div className="flex items-center justify-between gap-3">
         <p className="min-w-0 truncate font-mono text-[11px] text-ink-soft">
-          {d.our_address ? `via ${d.our_address}` : 'conversation'} · {d.messages.length}{' '}
-          message{d.messages.length === 1 ? '' : 's'}
+          {d.our_address ? `via ${d.our_address}` : 'conversation'} · {d.messages.length} message
+          {d.messages.length === 1 ? '' : 's'}
         </p>
         {latestInbound && d.counterpart && (
           <div ref={menuRef} className="relative shrink-0">
@@ -830,7 +860,7 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
               aria-label="Thread actions"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              onClick={() => setMenuOpen(o => !o)}
+              onClick={() => setMenuOpen((o) => !o)}
               className={`rounded-lg p-1.5 text-ink-soft transition hover:bg-paper-deep hover:text-ink ${
                 menuOpen ? 'bg-paper-deep text-ink' : ''
               }`}
@@ -914,8 +944,8 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
             {d.counterpart}
           </p>
           <p className="mt-3 text-[12.5px] leading-relaxed text-ink-soft">
-            Their mail still arrives here; you just can't reply until the address is removed
-            from Suppressions.
+            Their mail still arrives here; you just can't reply until the address is removed from
+            Suppressions.
           </p>
           <ErrorNote error={suppress.error} />
         </ConfirmDialog>
@@ -952,7 +982,7 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
             className="mt-2 min-h-[88px] w-full resize-y rounded-[10px] border border-line bg-card px-3 py-2.5 text-[13px] leading-relaxed text-ink outline-none transition placeholder:text-ink-soft/45 focus:border-accent focus:ring-2 focus:ring-accent/15"
             placeholder={`Reply to ${latestInbound ? (latestInbound.from_name ?? latestInbound.from) : (d.counterpart ?? '')}…`}
             value={replyText}
-            onChange={e => setReplyText(e.target.value)}
+            onChange={(e) => setReplyText(e.target.value)}
           />
           {files.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1.5">
@@ -967,7 +997,7 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
                   <button
                     type="button"
                     aria-label={`Remove ${f.filename}`}
-                    onClick={() => setFiles(prev => prev.filter((_, j) => j !== i))}
+                    onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
                     className="rounded-full p-0.5 text-ink-soft transition hover:bg-paper-deep hover:text-ink"
                   >
                     <X className="h-3 w-3" />
@@ -985,7 +1015,7 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
                 type="file"
                 multiple
                 className="hidden"
-                onChange={e => addFiles(e.target.files)}
+                onChange={(e) => addFiles(e.target.files)}
               />
               <button
                 type="button"
@@ -996,7 +1026,9 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
               >
                 <Paperclip className="h-4 w-4" />
               </button>
-              <span className="text-[10.5px] text-ink-soft">plain text · shows in the email log</span>
+              <span className="text-[10.5px] text-ink-soft">
+                plain text · shows in the email log
+              </span>
             </span>
             <Button onClick={() => reply.mutate()} disabled={reply.isPending || !replyText.trim()}>
               {reply.isPending ? 'Sending…' : 'Send reply'}
@@ -1010,76 +1042,52 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
 
 /* ── first-run setup ─────────────────────────────────────────────── */
 
+/* Receiving is set up per domain, on the domain's page; this only points
+ * there and shows where each domain stands. */
 function SetupCard(): ReactElement {
   const navigate = useNavigate({ from: '/inbox' });
   const domains = useQuery({
     queryKey: ['domains'],
-    queryFn: () => api.get<{ id: string; name: string; status: string }[]>('/api/domains'),
+    queryFn: () => api.get<DomainRow[]>('/api/domains'),
   });
-  const active = domains.data?.filter(d => d.status === 'active') ?? [];
-  const [domainId, setDomainId] = useState('');
-  const chosen = domainId || active[0]?.id || '';
+  const list = domains.data?.filter((d) => d.status !== 'archived') ?? [];
 
   return (
     <div className="mx-auto max-w-xl pt-10">
       <h2 className="text-[17px] font-semibold text-ink">Turn on receiving</h2>
       <p className="mt-2 text-[13.5px] leading-relaxed text-ink-soft">
-        Postey never changes how your domain's mail flows on its own - routing inbound email is a
-        one-time, deliberate step in Cloudflare:
+        Create an address on one of your domains. Its page then shows the two steps in Cloudflare
+        that route its mail here, and ticks them off as Postey sees them.
       </p>
-      <ol className="mt-4 list-decimal space-y-2.5 pl-5 text-[13px] leading-relaxed text-ink">
-        <li>
-          Open{' '}
-          <a
-            className="font-semibold text-accent-deep underline"
-            href="https://dash.cloudflare.com/?to=/:account/:zone/email/routing"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Email Routing
-          </a>{' '}
-          for your sending domain's zone and enable it (Cloudflare adds the MX records).
-        </li>
-        <li>
-          Under <b>Routing rules</b>, set the <b>catch-all</b> action to{' '}
-          <b>Send to a Worker</b> → your <code className="font-mono text-xs">…-inbound</code>{' '}
-          worker.
-        </li>
-        <li>
-          Create your first address below - unknown addresses keep bouncing, so the catch-all
-          never becomes a spam trap.
-        </li>
-      </ol>
-
-      {chosen && (
-        <div className="mt-6 rounded-2xl border border-line-soft bg-card px-4 py-3">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-[12.5px] font-semibold text-ink">
-              Receiving status
-              {active.length === 1 && (
-                <span className="ml-1.5 font-mono text-[11px] font-normal text-ink-soft">
-                  {active[0].name}
-                </span>
-              )}
-            </p>
-            {active.length > 1 && (
-              <Dropdown
-                value={chosen}
-                onChange={setDomainId}
-                options={active.map(d => ({ value: d.id, label: d.name }))}
-              />
-            )}
-          </div>
-          <div className="mt-1.5">
-            <ReceivingChecks domainId={chosen} active />
-          </div>
-        </div>
+      {list.length > 0 && (
+        <ul className="mt-5 divide-y divide-[#efe8dc] rounded-2xl border border-line-soft bg-card px-4">
+          {list.map((d) => (
+            <li key={d.id} className="flex items-center justify-between gap-3 py-2.5">
+              <Link
+                to="/domains/$id"
+                params={{ id: d.id }}
+                className="font-mono text-[12.5px] text-ink hover:underline"
+              >
+                {d.name}
+              </Link>
+              <LaneChip lane={receivingLane(d)} />
+            </li>
+          ))}
+        </ul>
       )}
-
-      <div className="mt-6">
-        <Button onClick={() => void navigate({ search: prev => ({ ...prev, new: true }) })}>
-          Create your first address
-        </Button>
+      <div className="mt-6 flex gap-2">
+        {list.length > 0 ? (
+          <Button onClick={() => void navigate({ search: (prev) => ({ ...prev, new: true }) })}>
+            Create your first address
+          </Button>
+        ) : (
+          <Link
+            to="/domains"
+            className="rounded-[10px] bg-accent px-4 py-2 text-[13.5px] font-medium text-white transition hover:bg-accent-deep"
+          >
+            Add a domain first
+          </Link>
+        )}
       </div>
     </div>
   );
@@ -1092,28 +1100,22 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
   const navigate = useNavigate({ from: '/inbox' });
   const domains = useQuery({
     queryKey: ['domains'],
-    queryFn: () =>
-      api.get<{ id: string; name: string; status: string; probe?: { status: string } }[]>(
-        '/api/domains'
-      ),
+    queryFn: () => api.get<DomainRow[]>('/api/domains'),
   });
-  /* Only domains whose receiving path is proven (probe landed) can take an
-   * address - the API refuses the rest, so don't offer them. */
-  const ready =
-    domains.data?.filter(d => d.status === 'active' && d.probe?.status === 'verified') ?? [];
-  const notReady = (domains.data?.length ?? 0) - ready.length;
+  const list = domains.data?.filter((d) => d.status !== 'archived') ?? [];
   const [local, setLocal] = useState('');
   const [domainId, setDomainId] = useState('');
-  const chosen = domainId || ready[0]?.id || '';
+  const chosen = list.find((d) => d.id === domainId) ?? list[0];
 
   const create = useMutation({
     mutationFn: () =>
       api.post<{ id: string; address: string }>('/api/inbox/addresses', {
-        domain_id: chosen,
+        domain_id: chosen?.id,
         local_part: local,
       }),
-    onSuccess: data => {
+    onSuccess: (data) => {
       void qc.invalidateQueries({ queryKey: ['inbox-addresses'] });
+      void qc.invalidateQueries({ queryKey: ['domains'] });
       void navigate({ search: { addr: data.id } });
     },
   });
@@ -1122,17 +1124,15 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
     if (local && chosen) create.mutate();
   };
 
-  if (domains.data && ready.length === 0) {
+  if (domains.data && list.length === 0) {
     return (
       <Modal
         title="New inbox address"
-        sub="Addresses need a domain whose Inbox is on."
+        sub="Addresses live on one of your domains."
         onClose={onClose}
       >
         <p className="mt-4 rounded-[10px] bg-warn-soft px-3.5 py-3 text-[12.5px] leading-relaxed text-warn">
-          {domains.data.length === 0
-            ? 'No domain yet. Add one on the Domains page, then set up Sending and Receiving there.'
-            : 'Receiving has not been verified on any domain yet. Open a domain from the Domains page and finish the steps on its Receiving card; Postey sends the probe by itself. Once it lands, addresses can be created here.'}
+          No domain yet. Add one on the Domains page first.
         </p>
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>
@@ -1152,7 +1152,7 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
   return (
     <Modal
       title="New inbox address"
-      sub="Instant - the catch-all already delivers everything; this registers what to keep."
+      sub="Mail to an address that doesn't exist here is rejected, so add each one you use."
       onClose={onClose}
     >
       <form onSubmit={submit} className="mt-4 space-y-4">
@@ -1163,7 +1163,7 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
                 autoFocus
                 placeholder="support"
                 value={local}
-                onChange={e => setLocal(e.target.value)}
+                onChange={(e) => setLocal(e.target.value)}
               />
             </Field>
           </div>
@@ -1172,17 +1172,21 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
             <Field label="Domain">
               <Dropdown
                 full
-                value={chosen}
+                value={chosen?.id ?? ''}
                 onChange={setDomainId}
-                options={ready.map(d => ({ value: d.id, label: d.name }))}
+                options={list.map((d) => ({ value: d.id, label: d.name }))}
               />
             </Field>
           </div>
         </div>
-        {notReady > 0 && (
-          <p className="text-[11.5px] leading-relaxed text-ink-soft">
-            {notReady} domain{notReady === 1 ? ' is' : 's are'} not listed because Inbox is not on
-            for {notReady === 1 ? 'it' : 'them'} yet - turn it on from the Domains page.
+        {chosen && chosen.receiving.state !== 'on' && (
+          <p className="rounded-[10px] bg-warn-soft px-3.5 py-2.5 text-[12px] leading-relaxed text-[#6b4a00]">
+            Mail for {chosen.name} isn't reaching Postey yet. The address works as soon as the steps
+            on{' '}
+            <Link to="/domains/$id" params={{ id: chosen.id }} className="font-semibold underline">
+              its domain page
+            </Link>{' '}
+            are done.
           </p>
         )}
         <ErrorNote error={create.error} />

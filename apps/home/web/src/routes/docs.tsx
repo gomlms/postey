@@ -84,7 +84,7 @@ function DocsPage(): ReactElement {
             On this page
           </p>
           <ul className="mt-3 space-y-1.5 text-sm">
-            {NAV.map(n => (
+            {NAV.map((n) => (
               <li key={n.id}>
                 <a href={`#${n.id}`} className="text-ink-soft transition hover:text-ink">
                   {n.label}
@@ -100,9 +100,9 @@ function DocsPage(): ReactElement {
             The whole platform on one page
           </h1>
           <P>
-            Postey runs in your Cloudflare account, so every URL below is on{' '}
-            <strong>your</strong> domain. This page documents shipped behavior - the API is
-            deliberately small enough to read in one sitting.
+            Postey runs in your Cloudflare account, so every URL below is on <strong>your</strong>{' '}
+            domain. This page documents shipped behavior - the API is deliberately small enough to
+            read in one sitting.
           </P>
 
           <H2 id="quickstart">Quickstart</H2>
@@ -132,10 +132,9 @@ function DocsPage(): ReactElement {
 
           <H2 id="auth">Authentication</H2>
           <P>
-            Every API request carries <Mono>Authorization: Bearer pk_live_…</Mono>. Keys are
-            created in the dashboard, hashed at rest, and optionally scoped to one domain - a
-            scoped key can only send from, and read mail belonging to, that domain. Revocation is
-            immediate.
+            Every API request carries <Mono>Authorization: Bearer pk_live_…</Mono>. Keys are created
+            in the dashboard, hashed at rest, and optionally scoped to one domain - a scoped key can
+            only send from, and read mail belonging to, that domain. Revocation is immediate.
           </P>
 
           <H2 id="api">Send API</H2>
@@ -153,7 +152,10 @@ function DocsPage(): ReactElement {
                 'attachments',
                 'Optional [{ filename, content (base64), content_type?, disposition?, content_id? }]. Inline images: disposition "inline" + reference as cid:<content_id> in the HTML.',
               ],
-              ['template_id', 'Send a stored template by id or slug; variables fills its {{placeholders}}.'],
+              [
+                'template_id',
+                'Send a stored template by id or slug; variables fills its {{placeholders}}.',
+              ],
               [
                 'idempotency_key',
                 'Also accepted as an Idempotency-Key header (header wins). Retries with the same key return the same message; a previously failed message is re-attempted, not replayed.',
@@ -164,9 +166,9 @@ function DocsPage(): ReactElement {
           <P>
             Delivery happens inline in the request - there is no queue pretending a send worked.{' '}
             <Mono>200</Mono> means Email Service accepted the message. <Mono>429</Mono> with{' '}
-            <Mono>Retry-After</Mono> means the reputation-gated daily cap hit - back off and
-            retry. <Mono>422</Mono> is a validation or suppression rejection; <Mono>502</Mono> is
-            an upstream failure, safe to retry under the same idempotency key.
+            <Mono>Retry-After</Mono> means the reputation-gated daily cap hit - back off and retry.{' '}
+            <Mono>422</Mono> is a validation or suppression rejection; <Mono>502</Mono> is an
+            upstream failure, safe to retry under the same idempotency key.
           </P>
           <H3>Reading sends</H3>
           <P>
@@ -180,7 +182,10 @@ function DocsPage(): ReactElement {
           <P>Inbound mail stored by the Inbox is readable with the same API key:</P>
           <FieldTable
             rows={[
-              ['GET /api/replies', 'Recent inbound mail, newest first. ?unread=true filters; ?limit up to 50.'],
+              [
+                'GET /api/replies',
+                'Recent inbound mail, newest first. ?unread=true filters; ?limit up to 50.',
+              ],
               [
                 'GET /api/replies/:id',
                 'Full content: text + html, sender, subject, the outbound message id it replies to, and attachment metadata [{ index, filename, type, size, disposition }]. Reading marks it read.',
@@ -205,25 +210,24 @@ function DocsPage(): ReactElement {
             Endpoints are configured in the dashboard, each with its own signing secret. Postey
             POSTs JSON events - <Mono>email.sent</Mono>, <Mono>email.delivered</Mono>,{' '}
             <Mono>email.bounced</Mono>, <Mono>email.complained</Mono>, <Mono>email.failed</Mono>,{' '}
-            <Mono>email.suppressed</Mono>, <Mono>email.reply.received</Mono> (or <Mono>*</Mono>)
-            - with up to three attempts and a delivery log. A <strong>Send test</strong> button in
-            the dashboard fires a signed sample event so you can verify your handler before real
+            <Mono>email.suppressed</Mono>, <Mono>email.reply.received</Mono> (or <Mono>*</Mono>) -
+            with up to three attempts and a delivery log. A <strong>Send test</strong> button in the
+            dashboard fires a signed sample event so you can verify your handler before real
             traffic.
           </P>
           <P>
             <Mono>email.reply.received</Mono> is full-fidelity: alongside the ids it carries the
-            parsed <Mono>text</Mono> (capped at 20k chars, with <Mono>text_truncated</Mono> set
-            when cut) and the attachment manifest{' '}
-            <Mono>[{'{ index, filename, type, size }'}]</Mono> - so most receivers can act on a
-            reply without fetching anything back. HTML stays behind{' '}
+            parsed <Mono>text</Mono> (capped at 20k chars, with <Mono>text_truncated</Mono> set when
+            cut) and the attachment manifest <Mono>[{'{ index, filename, type, size }'}]</Mono> - so
+            most receivers can act on a reply without fetching anything back. HTML stays behind{' '}
             <Mono>GET /api/replies/:id</Mono>.
           </P>
           <H3>Verifying signatures</H3>
           <P>
             Every delivery carries <Mono>Postey-Event</Mono> (the event name) and{' '}
             <Mono>Postey-Signature</Mono>: <Mono>sha256=</Mono> + HMAC-SHA256 of the raw request
-            body, hex-encoded, keyed with the endpoint's secret. Verify against the raw bytes
-            before parsing:
+            body, hex-encoded, keyed with the endpoint's secret. Verify against the raw bytes before
+            parsing:
           </P>
           <Code>{`import { createHmac, timingSafeEqual } from "node:crypto";
 
@@ -238,30 +242,25 @@ function verifyPostey(rawBody, signatureHeader) {
 
           <H2 id="inbox">Inbox setup</H2>
           <P>
-            Receiving is a deliberate, two-click step in Cloudflare that Postey never performs
-            for you - your mail routing stays yours:
+            Receiving is turned on per domain by creating its first address, on the domain's page
+            under <strong>Receiving</strong>. The routing itself is two steps in Cloudflare that
+            Postey never performs for you - your mail routing stays yours:
           </P>
           <ol className="mt-4 list-decimal space-y-2 pl-5 text-[15px] leading-relaxed text-ink-soft">
             <li>
-              Enable <strong>Email Routing</strong> on your sending domain's zone (Cloudflare
-              adds the MX records).
+              Turn on <strong>Email Routing</strong> for the domain (for a subdomain: the zone's
+              Settings › Subdomains). Cloudflare adds the MX records.
             </li>
             <li>
-              Set the <strong>catch-all</strong> rule to <strong>Send to a Worker</strong> → your{' '}
-              <Mono>…-inbound</Mono> worker.
-            </li>
-            <li>
-              Create addresses in the dashboard - <Mono>support@</Mono> becomes real instantly;
-              unknown addresses keep bouncing, so the catch-all never becomes a spam trap.
+              Set the zone's <strong>catch-all</strong> to <strong>Send to a Worker</strong> → your{' '}
+              <Mono>…-inbound</Mono> worker, or add one rule per address instead.
             </li>
           </ol>
           <P>
-            The dashboard verifies the path honestly: a DNS check confirms Email Routing is
-            enabled, and a <strong>self-probe</strong> - the instance emails itself through the
-            real MX → catch-all → worker pipeline - proves delivery reaches the inbound worker.
-            Every domain on the Domains page carries two pills, <strong>Sending</strong> and{' '}
-            <strong>Inbox</strong>; each opens the steps to turn that capability on, with these
-            checks running live inside.
+            Mail to addresses that don't exist in Postey is rejected, so the catch-all never becomes
+            a spam trap. Postey knows receiving works when mail for the domain actually reaches the
+            inbound worker. It sends a test email to your address to make that happen (any email you
+            send there counts too), and the domain's page ticks each step off as it sees it.
           </P>
           <P>
             Stored mail is parsed with postal-mime, threaded to the send it answers via{' '}
@@ -271,19 +270,17 @@ function verifyPostey(rawBody, signatureHeader) {
 
           <H2 id="mcp">MCP for agents</H2>
           <P>
-            The send worker hosts an MCP server (Streamable HTTP, same Bearer key as the REST
-            API) so coding agents get the whole loop - send, read replies, fetch attachments,
-            answer:
+            The send worker hosts an MCP server (Streamable HTTP, same Bearer key as the REST API)
+            so coding agents get the whole loop - send, read replies, fetch attachments, answer:
           </P>
           <Code>{`claude mcp add --transport http postey \\
   https://<your-send-worker>/api/mcp \\
   --header "Authorization: Bearer pk_live_…"`}</Code>
           <P>
-            Twelve tools: <Mono>send_email</Mono>, <Mono>get_email</Mono>,{' '}
-            <Mono>list_emails</Mono>, <Mono>list_templates</Mono>, <Mono>create_template</Mono>,{' '}
-            <Mono>list_replies</Mono>, <Mono>get_reply</Mono>, <Mono>get_reply_attachment</Mono>,{' '}
-            <Mono>get_conversation</Mono>, <Mono>reply_to</Mono>, <Mono>suppress_address</Mono>,{' '}
-            <Mono>list_suppressions</Mono>.
+            Twelve tools: <Mono>send_email</Mono>, <Mono>get_email</Mono>, <Mono>list_emails</Mono>,{' '}
+            <Mono>list_templates</Mono>, <Mono>create_template</Mono>, <Mono>list_replies</Mono>,{' '}
+            <Mono>get_reply</Mono>, <Mono>get_reply_attachment</Mono>, <Mono>get_conversation</Mono>
+            , <Mono>reply_to</Mono>, <Mono>suppress_address</Mono>, <Mono>list_suppressions</Mono>.
             Every tool dispatches to the real REST routes, so key scoping, idempotency, and
             suppression checks apply exactly as they do to your own code.
           </P>
@@ -292,19 +289,19 @@ function verifyPostey(rawBody, signatureHeader) {
           <P>
             Releases are prebuilt, versioned bundles (worker code + D1 migrations). Your instance
             checks the registry and applies updates with one click from the dashboard - a failed
-            update never takes down a live instance. Nothing in an update, or in normal
-            operation, gives Postey the project access to your mail.
+            update never takes down a live instance. Nothing in an update, or in normal operation,
+            gives Postey the project access to your mail.
           </P>
 
           <H2 id="backups">Backups</H2>
           <P>
             Every night at 02:00 UTC the dashboard worker exports the database - every table, one
             JSON-lines file each - into your own R2 bodies bucket under{' '}
-            <Mono>backups/&lt;date&gt;/</Mono>, with a <Mono>manifest.json</Mono> beside them.
-            The last 14 days are kept. Bodies and attachments already live in the same bucket, so
-            a date folder plus the <Mono>bodies/</Mono> and <Mono>inbox/</Mono> prefixes is a
-            complete copy of the instance. The Overview shows when the last backup ran. Nothing to
-            configure, and nothing leaves your account.
+            <Mono>backups/&lt;date&gt;/</Mono>, with a <Mono>manifest.json</Mono> beside them. The
+            last 14 days are kept. Bodies and attachments already live in the same bucket, so a date
+            folder plus the <Mono>bodies/</Mono> and <Mono>inbox/</Mono> prefixes is a complete copy
+            of the instance. The Overview shows when the last backup ran. Nothing to configure, and
+            nothing leaves your account.
           </P>
         </article>
       </main>

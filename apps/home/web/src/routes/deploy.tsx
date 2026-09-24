@@ -76,7 +76,7 @@ function DeployWizard(): ReactElement {
 
   useEffect(() => {
     void wizardApi<{ version?: string }>('/latest-version')
-      .then(d => setLatest(d.version ?? null))
+      .then((d) => setLatest(d.version ?? null))
       .catch(() => undefined);
   }, []);
 
@@ -85,7 +85,7 @@ function DeployWizard(): ReactElement {
       setError(connect.oauthError);
       setPhase('connect');
     } else if (connect.oauthSignedIn) {
-      setPhase(p => (p === 'intro' ? 'connect' : p));
+      setPhase((p) => (p === 'intro' ? 'connect' : p));
     }
   }, [connect.oauthError, connect.oauthSignedIn]);
 
@@ -103,7 +103,7 @@ function DeployWizard(): ReactElement {
     stopPolling();
     pollRef.current = window.setInterval(() => {
       void wizardApi<ResumeState>(`/instance/${sessionId}`)
-        .then(state => {
+        .then((state) => {
           setSteps(state.steps ?? []);
           if (state.status === 'ready' && state.apiUrl) {
             stopPolling();
@@ -160,7 +160,10 @@ function DeployWizard(): ReactElement {
   useEffect(() => {
     if (phase !== 'deploying') return;
     const startedAt = Date.now() - elapsed * 1000;
-    const t = window.setInterval(() => setElapsed(Math.round((Date.now() - startedAt) / 1000)), 1000);
+    const t = window.setInterval(
+      () => setElapsed(Math.round((Date.now() - startedAt) / 1000)),
+      1000
+    );
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -190,27 +193,27 @@ function DeployWizard(): ReactElement {
       apiToken: connect.token.trim(),
       accountId: connect.accountId,
     })
-      .then(list => {
+      .then((list) => {
         setZones(list);
-        setZoneId(prev => (list.some(z => z.id === prev) ? prev : (list[0]?.id ?? '')));
+        setZoneId((prev) => (list.some((z) => z.id === prev) ? prev : (list[0]?.id ?? '')));
       })
-      .catch(err => {
+      .catch((err) => {
         setError(err instanceof Error ? err.message : 'zone list failed');
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, connect.accountId, sessionId]);
 
-  const zoneName = zones.find(z => z.id === zoneId)?.name ?? '';
+  const zoneName = zones.find((z) => z.id === zoneId)?.name ?? '';
   // Mirrors the server's schema so a bad value is caught here, not as a 400.
   const nameOk = /^[a-z][a-z0-9-]{2,20}$/.test(instanceName.trim());
   const sub = subdomain.trim();
   const subOk = sub === '' || /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(sub);
   const sendingHost = sub ? `${sub}.${zoneName || 'example.com'}` : zoneName || 'example.com';
 
-  const existing = connect.installs.filter(i => i.account_id === connect.accountId);
+  const existing = connect.installs.filter((i) => i.account_id === connect.accountId);
 
   const deploy = async (): Promise<void> => {
-    const zone = zones.find(z => z.id === zoneId);
+    const zone = zones.find((z) => z.id === zoneId);
     if (!zone) return;
     setBusy(true);
     setError('');
@@ -237,9 +240,9 @@ function DeployWizard(): ReactElement {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(body?.error ?? `deploy request failed (${res.status})`);
       }
-      const terminal = await readSse(res, payload => {
+      const terminal = await readSse(res, (payload) => {
         if (payload.type === 'step') {
-          setSteps(prev => [...prev, payload as unknown as StepEvent]);
+          setSteps((prev) => [...prev, payload as unknown as StepEvent]);
         } else if (payload.type === 'done') {
           setResult(payload as unknown as { apiUrl: string; sendUrl: string; claimCode?: string });
           setPhase('done');
@@ -328,7 +331,7 @@ function DeployWizard(): ReactElement {
                 title: 'Yours, entirely',
                 desc: 'Your domain, your data, your sender reputation. No per-email middleman, nothing leaves your account.',
               },
-            ].map(item => (
+            ].map((item) => (
               <div key={item.title} className="flex gap-3.5 rounded-2xl bg-paper px-4 py-3.5">
                 <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft">
                   <item.icon className="h-[18px] w-[18px] text-accent" />
@@ -384,8 +387,9 @@ function DeployWizard(): ReactElement {
           {error && <ErrorBox>{error}</ErrorBox>}
           {existing.length > 0 && (
             <AccentBox>
-              This account already runs {existing.length === 1 ? 'a Postey install' : `${existing.length} Postey installs`}{' '}
-              ({existing.map(i => i.instance_name).join(', ')}). Re-deploying with the same
+              This account already runs{' '}
+              {existing.length === 1 ? 'a Postey install' : `${existing.length} Postey installs`} (
+              {existing.map((i) => i.instance_name).join(', ')}). Re-deploying with the same
               instance name updates it in place instead of creating a second one.
             </AccentBox>
           )}
@@ -394,10 +398,10 @@ function DeployWizard(): ReactElement {
               id="zone"
               label="Sending domain"
               value={zoneId}
-              onChange={e => setZoneId(e.target.value)}
+              onChange={(e) => setZoneId(e.target.value)}
             >
               {zones.length === 0 && <option value="">Loading zones…</option>}
-              {zones.map(z => (
+              {zones.map((z) => (
                 <option key={z.id} value={z.id}>
                   {z.name}
                 </option>
@@ -408,7 +412,7 @@ function DeployWizard(): ReactElement {
                 id="subdomain"
                 label="Sending subdomain"
                 value={subdomain}
-                onChange={e => setSubdomain(e.target.value)}
+                onChange={(e) => setSubdomain(e.target.value)}
                 placeholder="mail (empty = apex)"
                 help={
                   subOk
@@ -420,7 +424,7 @@ function DeployWizard(): ReactElement {
                 id="instance-name"
                 label="Instance name"
                 value={instanceName}
-                onChange={e => setInstanceName(e.target.value)}
+                onChange={(e) => setInstanceName(e.target.value)}
                 placeholder="postey"
                 help={
                   nameOk
@@ -545,11 +549,12 @@ function DeployWizard(): ReactElement {
                 your operator account.
               </li>
               <li>
-                Go to <strong className="text-ink">Domains</strong> and open the{' '}
-                <strong className="text-ink">Sending</strong> pill on{' '}
-                <code className="font-mono text-[12px] text-ink">{sendingHost}</code> - it walks
-                Cloudflare's two-click Email Sending onboarding and activates the domain. The{' '}
-                <strong className="text-ink">Inbox</strong> pill turns on receiving the same way.
+                Go to <strong className="text-ink">Domains</strong> and open{' '}
+                <code className="font-mono text-[12px] text-ink">{sendingHost}</code>. Its{' '}
+                <strong className="text-ink">Sending</strong> card walks Cloudflare's Email Sending
+                onboarding and turns sending on by itself; the{' '}
+                <strong className="text-ink">Receiving</strong> card does the same for an inbox
+                address.
               </li>
               <li>Create an API key and send a test email to a verified address - it's free.</li>
               <li>

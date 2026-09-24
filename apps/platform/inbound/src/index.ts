@@ -1,7 +1,10 @@
 /**
  * Postey inbound worker - Email Routing handler.
  *
- * The deploy wizard points a zone-level catch-all rule here. Three jobs:
+ * A zone's catch-all (or per-address rules) routes here. Every delivery
+ * stamps the domain's receiving_seen_at - that is how Postey knows
+ * receiving works. Then:
+ *  0. Postey's own receiving test email is dropped.
  *  1. unsubscribe@<domain> (and List-Unsubscribe one-click posts routed as
  *     mail) suppress the sender for future sends.
  *  2. Mail to a REGISTERED inbox address (inbox_addresses) is parsed, stored
@@ -22,18 +25,25 @@ type Bindings = {
 };
 
 export default {
-  async email(message: ForwardableEmailMessage, env: Bindings, ctx: ExecutionContext): Promise<void> {
+  async email(
+    message: ForwardableEmailMessage,
+    env: Bindings,
+    ctx: ExecutionContext
+  ): Promise<void> {
     const to = message.to.toLowerCase();
     const from = message.from.toLowerCase();
     const [localPart, toDomain] = [to.split('@')[0], to.split('@')[1]];
 
-    /* Receiving-verification probes (dashboard "Verify receiving") loop a
-     * nonce through the real MX → routing → catch-all → worker path. Record
-     * the receipt and drop the mail - probes are infrastructure, not inbox.
-     * Never rejected: a bounce would tell outsiders the probe scheme exists,
-     * and a mismatched nonce (stale or guessed) simply proves nothing. */
-    if (localPart.startsWith('postey-probe')) {
-      await recordProbeReceipt(env, toDomain, localPart.replace(/^postey-probe\+?/, ''));
+    /* Any mail Email Routing hands us for a domain proves that domain's
+     * MX -> routing -> catch-all (or rule) -> worker path. Stamp it before
+     * anything else, so a rejected or dropped message still counts. */
+    ctx.waitUntil(markReceiving(env, toDomain));
+
+    /* Postey's receiving test email (lib/probe.ts in the api worker): sent
+     * to a real inbox address with an X-Postey-Probe header, or to
+     * postey-probe@ when the domain has none. Infrastructure, not inbox:
+     * drop it. Never rejected, so a bounce can't advertise the scheme. */
+    if (message.headers.has('x-postey-probe') || localPart.startsWith('postey-probe')) {
       return;
     }
 
@@ -43,7 +53,7 @@ export default {
       )
         .bind(newId('sup'), from, 'unsubscribe', Date.now())
         .run()
-        .catch(err => console.error('unsubscribe suppression failed:', err));
+        .catch((err) => console.error('unsubscribe suppression failed:', err));
       return; // acknowledged; no forward for unsubscribe mail
     }
 
@@ -92,7 +102,7 @@ async function storeInbound(
     ...(parsed.inReplyTo ? [parsed.inReplyTo] : []),
     ...(parsed.references ? parsed.references.split(/\s+/) : []),
   ]
-    .map(r => r.trim())
+    .map((r) => r.trim())
     .filter(Boolean)
     .slice(0, 10);
   let parentId: string | null = null;
@@ -126,7 +136,8 @@ async function storeInbound(
   for (const [i, att] of (parsed.attachments ?? []).entries()) {
     if (i >= 20) break; // manifest stays bounded; 20 parts is already absurd
     const key = `inbox/${id}/att/${i}`;
-    const content = typeof att.content === 'string' ? new TextEncoder().encode(att.content) : att.content;
+    const content =
+      typeof att.content === 'string' ? new TextEncoder().encode(att.content) : att.content;
     try {
       await env.BODIES.put(key, content, {
         httpMetadata: { contentType: att.mimeType || 'application/octet-stream' },
@@ -232,10 +243,10 @@ function stripHistory(body: string): string {
   const lines = body.replace(/\r\n?/g, '\n').split('\n');
   let idx = lines.findIndex(
     (l, i) =>
-      HISTORY_MARKERS.some(re => re.test(l.trim())) ||
+      HISTORY_MARKERS.some((re) => re.test(l.trim())) ||
       l.startsWith('>') ||
       // Apple Mail / Outlook forward header block: From: … Subject: within a few lines.
-      (/^From:/i.test(l.trim()) && lines.slice(i, i + 6).some(n => /^Subject:/i.test(n.trim())))
+      (/^From:/i.test(l.trim()) && lines.slice(i, i + 6).some((n) => /^Subject:/i.test(n.trim())))
   );
   if (idx < 0) return body;
   const main = lines.slice(0, idx).join('\n').trim();
@@ -247,27 +258,20 @@ function snippetOf(text: string | null, html: string | null): string {
   return stripHistory(source).replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
-/** Mark the pending receiving probe for this domain as delivered - but only
- *  when the nonce matches what the api worker wrote to settings, so stray or
- *  guessed probe mail can't stamp a domain verified. */
-async function recordProbeReceipt(env: Bindings, domainName: string, nonce: string): Promise<void> {
-  if (!nonce) return;
+/** Record that mail for this domain reached the worker. Written at most
+ *  once a minute per domain, so a burst of mail costs one row write. */
+async function markReceiving(env: Bindings, domainName: string): Promise<void> {
+  if (!domainName) return;
+  const now = Date.now();
   try {
-    const row = await env.DB.prepare(
-      `SELECT s.key, s.value FROM settings s
-       JOIN domains d ON s.key = 'receiving_probe:' || d.id
-       WHERE d.name = ?`
+    await env.DB.prepare(
+      `UPDATE domains SET receiving_seen_at = ?
+       WHERE name = ? AND (receiving_seen_at IS NULL OR receiving_seen_at < ?)`
     )
-      .bind(domainName)
-      .first<{ key: string; value: string }>();
-    if (!row) return;
-    const state = JSON.parse(row.value) as { nonce?: string; received_at?: number | null };
-    if (state.nonce !== nonce || state.received_at) return;
-    await env.DB.prepare('UPDATE settings SET value = ? WHERE key = ?')
-      .bind(JSON.stringify({ ...state, received_at: Date.now() }), row.key)
+      .bind(now, domainName, now - 60_000)
       .run();
   } catch (err) {
-    console.error('probe receipt failed:', err);
+    console.error('receiving stamp failed:', err);
   }
 }
 
@@ -279,13 +283,15 @@ async function dispatchReplyWebhook(
   data: WebhookEvent['data']
 ): Promise<void> {
   const hooks = (
-    await env.DB.prepare('SELECT id, url, secret, events_json FROM webhooks WHERE enabled = 1').all<{
+    await env.DB.prepare(
+      'SELECT id, url, secret, events_json FROM webhooks WHERE enabled = 1'
+    ).all<{
       id: string;
       url: string;
       secret: string;
       events_json: string;
     }>()
-  ).results.filter(h => {
+  ).results.filter((h) => {
     try {
       const events = JSON.parse(h.events_json) as string[];
       return events.includes('email.reply.received') || events.includes('*');
@@ -304,7 +310,7 @@ async function dispatchReplyWebhook(
 
   ctx.waitUntil(
     Promise.all(
-      hooks.map(async hook => {
+      hooks.map(async (hook) => {
         let responseCode: number | null = null;
         let ok = false;
         for (let attempt = 1; attempt <= 3 && !ok; attempt++) {
@@ -324,12 +330,21 @@ async function dispatchReplyWebhook(
           } catch {
             responseCode = null;
           }
-          if (!ok && attempt < 3) await new Promise(r => setTimeout(r, attempt * 2000));
+          if (!ok && attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
         }
         await env.DB.prepare(
           'INSERT INTO webhook_deliveries (id, webhook_id, event_id, event_type, status, attempts, response_code, last_attempt_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         )
-          .bind(newId('whd'), hook.id, newId('evt'), payload.type, ok ? 'delivered' : 'failed', ok ? 1 : 3, responseCode, Date.now())
+          .bind(
+            newId('whd'),
+            hook.id,
+            newId('evt'),
+            payload.type,
+            ok ? 'delivered' : 'failed',
+            ok ? 1 : 3,
+            responseCode,
+            Date.now()
+          )
           .run()
           .catch(() => undefined);
       })

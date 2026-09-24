@@ -1,20 +1,22 @@
 /**
- * Server-driven domain setup. When a domain is added, what the person asked
- * for (receive mail or not, and the first address) is stored here, so the
- * server can finish the job by itself instead of waiting for button presses
- * in a browser wizard:
+ * Server-driven domain setup. Nothing about what the person wants is stored
+ * separately; it is read from the data itself:
  *
- *   pending + DKIM found      → account-proving send → active
- *   active + receive + MX    → self-probe (at most every PROBE_EVERY_MS)
- *   probe delivered          → create the requested address
+ *   Sending    pending → (DKIM found) → test email to the signed-in user
+ *              accepted → active. The send worker flips it back to pending
+ *              if Cloudflare later refuses the domain.
+ *   Receiving  on for a domain exactly when it has inbox addresses. Proven
+ *              when any mail reaches the inbound worker for it
+ *              (domains.receiving_seen_at). While unproven and routing's MX
+ *              is present, Postey sends a few test emails to make that
+ *              happen (lib/probe.ts).
  *
  * Every step Postey cannot prove on its own (onboarding in Cloudflare,
  * Email Routing, the catch-all) stays a human step - Postey never touches a
  * domain's mail routing and holds no Cloudflare token.
  */
-import { newId } from '@postey/shared';
 import { routingDnsChecks, sendingDnsReady } from './dns';
-import { parseProbe, sendProbe, type ProbeView } from './probe';
+import { AUTO_PROBE_EVERY_MS, AUTO_PROBES, parseProbe, sendProbe, type ProbeView } from './probe';
 import {
   parseVerify,
   VERIFY_RETRY_MS,
@@ -23,20 +25,11 @@ import {
 } from './sending-verify';
 import type { Bindings } from '../types';
 
-export const setupKey = (domainId: string): string => `domain_setup:${domainId}`;
-
-/** Unproven receiving path: one probe per domain per this interval. */
-export const PROBE_EVERY_MS = 5 * 60_000;
-
 export const RESERVED_LOCAL_PARTS = /^(unsubscribe|postey-probe|postey-verify)/i;
 export const LOCAL_PART = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/i;
 
-interface SetupRecord {
-  receive: boolean;
-  local_part: string | null;
-  address_id: string | null;
-  at: number;
-}
+/** A test email should land in seconds; after this it reads as a miss. */
+export const PROBE_WAIT_MS = 120_000;
 
 export interface DomainView {
   id: string;
@@ -52,21 +45,23 @@ export interface DomainView {
   address_count: number;
   /** cf-bounce DKIM found (pending domains only; active = true). */
   dns_ready: boolean | null;
-  probe: ProbeView;
+  /** Last sending test email (proves the domain is onboarded in this account). */
   verify: VerifyState | null;
-  setup: {
-    receive: boolean;
-    local_part: string | null;
-    address_id: string | null;
-    /** False for domains added before setup records existed. */
-    explicit: boolean;
+  receiving: {
+    /** off: no addresses. setup: addresses, no mail has reached Postey yet.
+     *  on: mail for the domain has reached Postey. */
+    state: 'off' | 'setup' | 'on';
+    /** Last time any mail for the domain reached the inbound worker. */
+    seen_at: number | null;
+    /** Email Routing's MX is on the domain (checked while in setup). */
+    mx: boolean | null;
+    /** Last receiving test email. */
+    test: ProbeView;
+    /** That test email was sent a while ago and nothing has arrived since. */
+    test_missing: boolean;
   };
-  live: {
-    /** The domain's MX points at Email Routing (checked while unproven). */
-    routing_mx: boolean | null;
-    /** A delivery event has been recorded for mail from this domain. */
-    events_seen: boolean | null;
-  };
+  /** A delivery event has been recorded for mail from this domain. */
+  events_seen: boolean | null;
   in_setup: boolean;
 }
 
@@ -76,7 +71,6 @@ type Row = Record<string, unknown> & {
   status: string;
   probe_json: string | null;
   verify_json: string | null;
-  setup_json: string | null;
 };
 
 export const DOMAIN_SELECT = `SELECT d.*,
@@ -84,34 +78,23 @@ export const DOMAIN_SELECT = `SELECT d.*,
        (SELECT COUNT(*) FROM templates t WHERE t.domain_id = d.id) AS template_count,
        (SELECT COUNT(*) FROM inbox_addresses a WHERE a.domain_id = d.id) AS address_count,
        p.value AS probe_json,
-       v.value AS verify_json,
-       s.value AS setup_json
+       v.value AS verify_json
      FROM domains d
      LEFT JOIN settings p ON p.key = 'receiving_probe:' || d.id
-     LEFT JOIN settings v ON v.key = 'sending_verify:' || d.id
-     LEFT JOIN settings s ON s.key = 'domain_setup:' || d.id`;
+     LEFT JOIN settings v ON v.key = 'sending_verify:' || d.id`;
 
-function parseSetup(json: string | null): SetupRecord | null {
-  if (!json) return null;
-  try {
-    return JSON.parse(json) as SetupRecord;
-  } catch {
-    return null;
-  }
-}
-
-export function inSetup(v: DomainView): boolean {
-  if (v.status === 'archived') return false;
-  if (v.status === 'pending') return true;
-  if (!v.setup.receive) return false;
-  if (v.probe.status !== 'verified') return true;
-  return Boolean(v.setup.local_part && !v.setup.address_id);
+function settle(v: DomainView): void {
+  const r = v.receiving;
+  r.state = v.address_count === 0 ? 'off' : r.seen_at ? 'on' : 'setup';
+  r.test_missing =
+    r.test.sent_at !== null &&
+    Date.now() - r.test.sent_at > PROBE_WAIT_MS &&
+    (r.seen_at ?? 0) < r.test.sent_at;
+  v.in_setup = v.status === 'pending' || (v.status !== 'archived' && r.state === 'setup');
 }
 
 export function toView(r: Row): DomainView {
-  const probe = parseProbe(r.probe_json);
-  const record = parseSetup(r.setup_json);
-  const addressCount = Number(r.address_count ?? 0);
+  const seen = (r.receiving_seen_at as number | null) ?? null;
   const v: DomainView = {
     id: r.id,
     name: r.name,
@@ -123,63 +106,21 @@ export function toView(r: Row): DomainView {
     created_at: Number(r.created_at),
     key_count: Number(r.key_count ?? 0),
     template_count: Number(r.template_count ?? 0),
-    address_count: addressCount,
+    address_count: Number(r.address_count ?? 0),
     dns_ready: r.status === 'active' ? true : null,
-    probe,
     verify: parseVerify(r.verify_json),
-    setup: record
-      ? {
-          receive: record.receive,
-          local_part: record.local_part,
-          address_id: record.address_id,
-          explicit: true,
-        }
-      : {
-          // Domains from before setup records: receiving counts as wanted
-          // once it has been proven or an address exists.
-          receive: probe.status === 'verified' || addressCount > 0,
-          local_part: null,
-          address_id: null,
-          explicit: false,
-        },
-    live: { routing_mx: null, events_seen: null },
+    receiving: {
+      state: 'off',
+      seen_at: seen,
+      mx: seen ? true : null,
+      test: parseProbe(r.probe_json),
+      test_missing: false,
+    },
+    events_seen: null,
     in_setup: false,
   };
-  v.in_setup = inSetup(v);
+  settle(v);
   return v;
-}
-
-export async function writeSetup(
-  env: Bindings,
-  domainId: string,
-  record: Omit<SetupRecord, 'at'>
-): Promise<void> {
-  await env.DB.prepare(
-    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-  )
-    .bind(setupKey(domainId), JSON.stringify({ ...record, at: Date.now() }))
-    .run();
-}
-
-/** Creates the requested address, or finds it if it already exists. */
-async function ensureAddress(
-  env: Bindings,
-  domainId: string,
-  localPart: string
-): Promise<string | null> {
-  const local = localPart.toLowerCase();
-  await env.DB.prepare(
-    `INSERT INTO inbox_addresses (id, domain_id, local_part, created_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT(domain_id, local_part) DO NOTHING`
-  )
-    .bind(newId('adr'), domainId, local, Date.now())
-    .run();
-  const row = await env.DB.prepare(
-    'SELECT id FROM inbox_addresses WHERE domain_id = ? AND local_part = ?'
-  )
-    .bind(domainId, local)
-    .first<{ id: string }>();
-  return row?.id ?? null;
 }
 
 async function eventsSeen(env: Bindings, domainId: string): Promise<boolean> {
@@ -225,40 +166,22 @@ export async function advance(
     }
   }
 
-  // MX is checked while sending is still pending too, so the Email Routing
-  // step can be ticked off in the same Cloudflare visit; the probe itself is
-  // a real email from the domain and waits for sending.
-  if (v.status !== 'archived' && v.setup.receive && v.probe.status !== 'verified') {
-    const mx = (await routingDnsChecks(v.name)).mx;
-    v.live.routing_mx = mx;
-    const due = v.probe.status === 'none' || now - (v.probe.sent_at ?? 0) > PROBE_EVERY_MS;
-    if (v.status === 'active' && mx && due && env.EMAIL) {
-      const result = await sendProbe(env, { id: v.id, name: v.name });
-      if (result.ok) v.probe = result.probe;
-    }
-  } else if (v.probe.status === 'verified') {
-    v.live.routing_mx = true;
-  }
-
-  if (
-    v.status === 'active' &&
-    v.probe.status === 'verified' &&
-    v.setup.local_part &&
-    !v.setup.address_id
-  ) {
-    const addressId = await ensureAddress(env, v.id, v.setup.local_part);
-    if (addressId) {
-      v.setup.address_id = addressId;
-      v.address_count = Math.max(v.address_count, 1);
-      await writeSetup(env, v.id, {
-        receive: v.setup.receive,
-        local_part: v.setup.local_part,
-        address_id: addressId,
-      });
+  // MX is checked while sending is still pending too, so both can be done in
+  // one Cloudflare visit; the test email is a send from the domain, so it
+  // waits for sending.
+  const r = v.receiving;
+  if (r.state === 'setup' && v.status !== 'archived') {
+    r.mx = (await routingDnsChecks(v.name)).mx;
+    const due =
+      r.test.sent_at === null ||
+      (r.test.auto < AUTO_PROBES && now - r.test.sent_at > AUTO_PROBE_EVERY_MS);
+    if (v.status === 'active' && r.mx && due) {
+      const sent = await sendProbe(env, { id: v.id, name: v.name }, { auto: true, prev: r.test });
+      if (sent.ok) r.test = sent.probe;
     }
   }
 
-  v.live.events_seen = v.status === 'active' ? await eventsSeen(env, v.id) : false;
-  v.in_setup = inSetup(v);
+  v.events_seen = v.status === 'active' ? await eventsSeen(env, v.id) : false;
+  settle(v);
   return v;
 }

@@ -1,21 +1,14 @@
-/** Domains: the list, adding one, and the server-driven setup behind the
- *  dashboard's setup checklist (see lib/domain-setup.ts). */
+/** Domains: the list, adding one, the server-driven setup behind each
+ *  domain's page (see lib/domain-setup.ts), and turning its two
+ *  capabilities on and off. */
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { zValidator } from '@hono/zod-validator';
 import { newId } from '@postey/shared';
 import { sendingDnsChecks, sendingDnsReady, zoneFacts } from '../lib/dns';
-import {
-  advance,
-  DOMAIN_SELECT,
-  LOCAL_PART,
-  RESERVED_LOCAL_PARTS,
-  setupKey,
-  toView,
-  writeSetup,
-  type DomainView,
-} from '../lib/domain-setup';
-import { probeKey } from '../lib/probe';
+import { advance, DOMAIN_SELECT, toView, type DomainView } from '../lib/domain-setup';
+import { inboxFootprint, purgeAddresses } from '../lib/inbox-purge';
+import { parseProbe, probeKey, sendProbe } from '../lib/probe';
 import { verifyKey, verifySendingByMail } from '../lib/sending-verify';
 import type { Bindings, Variables } from '../types';
 
@@ -25,11 +18,6 @@ const domainName = z
   .string()
   .max(253)
   .regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/i, 'must be a hostname');
-
-const localPart = z
-  .string()
-  .regex(LOCAL_PART, 'Invalid address')
-  .refine(s => !RESERVED_LOCAL_PARTS.test(s), 'That address is reserved by Postey');
 
 type Ctx = { env: Bindings };
 
@@ -46,11 +34,13 @@ async function loadRows(c: Ctx, id?: string): Promise<DomainView[]> {
  * one for the first domain, and subdomains of it share it. Both feed the
  * checklist's deep links into the right zone's Email Routing tabs. */
 async function fillZones(c: Ctx, views: DomainView[]): Promise<void> {
-  for (const v of views.filter(v => !v.zone_name && v.status !== 'archived').slice(0, 5)) {
+  for (const v of views.filter((v) => !v.zone_name && v.status !== 'archived').slice(0, 5)) {
     const facts = await zoneFacts(v.name);
     if (!facts) continue;
     v.zone_name = facts.zone;
-    await c.env.DB.prepare('UPDATE domains SET zone_name = ? WHERE id = ?').bind(facts.zone, v.id).run();
+    await c.env.DB.prepare('UPDATE domains SET zone_name = ? WHERE id = ?')
+      .bind(facts.zone, v.id)
+      .run();
   }
   const known = new Map<string, string>();
   for (const v of views) if (v.zone_name && v.zone_id) known.set(v.zone_name, v.zone_id);
@@ -68,21 +58,21 @@ async function fillZones(c: Ctx, views: DomainView[]): Promise<void> {
  * domains still being set up, how far along they are. Loading it also
  * advances every domain in setup (capped), so progress continues whenever
  * the dashboard is open, with or without the checklist. */
-app.get('/domains', async c => {
+app.get('/domains', async (c) => {
   const views = await loadRows(c);
   await fillZones(c, views);
   const email = c.get('user')?.email;
   await Promise.all(
     views
-      .filter(v => v.in_setup)
+      .filter((v) => v.in_setup)
       .slice(0, 10)
-      .map(v => advance(c.env, v, { userEmail: email }))
+      .map((v) => advance(c.env, v, { userEmail: email }))
   );
   return c.json({ data: views });
 });
 
 /** What public DNS says about a name, while it is being typed. */
-app.get('/domains/inspect', async c => {
+app.get('/domains/inspect', async (c) => {
   const parsed = domainName.safeParse(c.req.query('name') ?? '');
   if (!parsed.success) return c.json({ error: 'must be a hostname' }, 422);
   const name = parsed.data.toLowerCase();
@@ -102,53 +92,37 @@ app.get('/domains/inspect', async c => {
   });
 });
 
-app.post(
-  '/domains',
-  zValidator(
-    'json',
-    z.object({
-      name: domainName,
-      receive: z.boolean().default(false),
-      local_part: localPart.nullable().optional(),
-    })
-  ),
-  async c => {
-    const body = c.req.valid('json');
-    const name = body.name.toLowerCase();
-    const id = newId('dom');
-    const facts = await zoneFacts(name);
-    const zoneId = facts
-      ? await c.env.DB.prepare(
-          'SELECT zone_id FROM domains WHERE zone_name = ? AND zone_id IS NOT NULL LIMIT 1'
-        )
-          .bind(facts.zone)
-          .first<{ zone_id: string }>()
-      : null;
-    try {
-      await c.env.DB.prepare(
-        "INSERT INTO domains (id, name, zone_id, zone_name, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)"
+app.post('/domains', zValidator('json', z.object({ name: domainName })), async (c) => {
+  const body = c.req.valid('json');
+  const name = body.name.toLowerCase();
+  const id = newId('dom');
+  const facts = await zoneFacts(name);
+  const zoneId = facts
+    ? await c.env.DB.prepare(
+        'SELECT zone_id FROM domains WHERE zone_name = ? AND zone_id IS NOT NULL LIMIT 1'
       )
-        .bind(id, name, zoneId?.zone_id ?? null, facts?.zone ?? null, Date.now())
-        .run();
-    } catch (err) {
-      if (err instanceof Error && /UNIQUE/i.test(err.message)) {
-        return c.json({ error: 'Domain already exists' }, 409);
-      }
-      throw err;
+        .bind(facts.zone)
+        .first<{ zone_id: string }>()
+    : null;
+  try {
+    await c.env.DB.prepare(
+      "INSERT INTO domains (id, name, zone_id, zone_name, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)"
+    )
+      .bind(id, name, zoneId?.zone_id ?? null, facts?.zone ?? null, Date.now())
+      .run();
+  } catch (err) {
+    if (err instanceof Error && /UNIQUE/i.test(err.message)) {
+      return c.json({ error: 'Domain already exists' }, 409);
     }
-    await writeSetup(c.env, id, {
-      receive: body.receive,
-      local_part: body.receive ? (body.local_part?.toLowerCase() ?? null) : null,
-      address_id: null,
-    });
-    return c.json({ data: { id, name, status: 'pending' } });
+    throw err;
   }
-);
+  return c.json({ data: { id, name, status: 'pending' } });
+});
 
 /* One domain's setup, for the checklist (polled every few seconds while it
  * is open). Includes the per-record sending checks and live zone facts, and
  * advances the domain the same way the list does. */
-app.get('/domains/:id/setup', async c => {
+app.get('/domains/:id/setup', async (c) => {
   const [v] = await loadRows(c, c.req.param('id'));
   if (!v) return c.json({ error: 'Not found' }, 404);
   const [checks, facts] = await Promise.all([
@@ -157,7 +131,9 @@ app.get('/domains/:id/setup', async c => {
   ]);
   if (facts && facts.zone !== v.zone_name) {
     v.zone_name = facts.zone;
-    await c.env.DB.prepare('UPDATE domains SET zone_name = ? WHERE id = ?').bind(facts.zone, v.id).run();
+    await c.env.DB.prepare('UPDATE domains SET zone_name = ? WHERE id = ?')
+      .bind(facts.zone, v.id)
+      .run();
   }
   if (!v.zone_id && v.zone_name) {
     const known = await c.env.DB.prepare(
@@ -186,26 +162,47 @@ app.get('/domains/:id/setup', async c => {
   });
 });
 
-/** Change what a domain should do: turn receiving on or off, set the address. */
-app.put(
-  '/domains/:id/setup',
-  zValidator('json', z.object({ receive: z.boolean(), local_part: localPart.nullable() })),
-  async c => {
-    const [v] = await loadRows(c, c.req.param('id'));
-    if (!v) return c.json({ error: 'Not found' }, 404);
-    const { receive, local_part } = c.req.valid('json');
-    const local = receive ? (local_part?.toLowerCase() ?? null) : null;
-    await writeSetup(c.env, v.id, {
-      receive,
-      local_part: local,
-      address_id: local && local === v.setup.local_part ? v.setup.address_id : null,
-    });
-    return c.json({ data: { ok: true } });
+/* ── receiving on/off ────────────────────────────────────────────
+ * Receiving is on when a domain has inbox addresses; they are created with
+ * POST /inbox/addresses. Turning it off removes them and their mail. The
+ * Cloudflare side (routing, catch-all) is never touched. */
+
+/** What turning receiving off would remove, for the confirmation. */
+app.get('/domains/:id/receiving', async (c) => {
+  return c.json({ data: await inboxFootprint(c.env, c.req.param('id')) });
+});
+
+app.delete('/domains/:id/receiving', async (c) => {
+  const id = c.req.param('id');
+  await purgeAddresses(c.env, { domainId: id });
+  // Turning it back on proves routing again: it may have changed meanwhile.
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(probeKey(id)),
+    c.env.DB.prepare('UPDATE domains SET receiving_seen_at = NULL WHERE id = ?').bind(id),
+  ]);
+  return c.json({ data: { ok: true } });
+});
+
+/** Send a receiving test email now (the button, and coming back to the tab). */
+app.post('/domains/:id/receiving/test', async (c) => {
+  const [v] = await loadRows(c, c.req.param('id'));
+  if (!v) return c.json({ error: 'Not found' }, 404);
+  if (v.status !== 'active') {
+    return c.json(
+      { error: `Sending isn't on for ${v.name} yet, and the test email is sent from it.` },
+      409
+    );
   }
-);
+  const probe = await c.env.DB.prepare('SELECT value FROM settings WHERE key = ?')
+    .bind(probeKey(v.id))
+    .first<{ value: string }>();
+  const result = await sendProbe(c.env, v, { auto: false, prev: parseProbe(probe?.value) });
+  if (!result.ok) return c.json({ error: result.error }, 502);
+  return c.json({ data: result.probe });
+});
 
 // Live per-record onboarding checks.
-app.get('/domains/:id/checks', async c => {
+app.get('/domains/:id/checks', async (c) => {
   const domain = await c.env.DB.prepare('SELECT name FROM domains WHERE id = ?')
     .bind(c.req.param('id'))
     .first<{ name: string }>();
@@ -216,7 +213,7 @@ app.get('/domains/:id/checks', async c => {
 /* Explicit activation: Unarchive, and "Try again" after a refused
  * verification send (pending domains are otherwise activated by advance()).
  * Re-checks DNS, then proves the account with a real send. */
-app.post('/domains/:id/activate', async c => {
+app.post('/domains/:id/activate', async (c) => {
   const domain = await c.env.DB.prepare('SELECT id, name FROM domains WHERE id = ?')
     .bind(c.req.param('id'))
     .first<{ id: string; name: string }>();
@@ -254,7 +251,7 @@ app.post('/domains/:id/activate', async c => {
 app.put(
   '/domains/:id',
   zValidator('json', z.object({ default_from: z.string().max(320).nullable() })),
-  async c => {
+  async (c) => {
     const { meta } = await c.env.DB.prepare('UPDATE domains SET default_from = ? WHERE id = ?')
       .bind(c.req.valid('json').default_from, c.req.param('id'))
       .run();
@@ -264,9 +261,10 @@ app.put(
 );
 
 // Archive: keeps the domain and its history but stops sending immediately -
-// the send worker refuses any non-'active' status. Reversible via activate
-// (which re-verifies the onboarding DNS before flipping back on).
-app.post('/domains/:id/archive', async c => {
+// the send worker refuses any non-'active' status. Receiving is separate and
+// keeps working for its addresses. Reversible via activate (which proves the
+// account again before sending turns back on).
+app.post('/domains/:id/archive', async (c) => {
   const { meta } = await c.env.DB.prepare(
     "UPDATE domains SET status = 'archived' WHERE id = ? AND status = 'active'"
   )
@@ -276,7 +274,7 @@ app.post('/domains/:id/archive', async c => {
   return c.json({ data: { ok: true } });
 });
 
-app.delete('/domains/:id', async c => {
+app.delete('/domains/:id', async (c) => {
   const id = c.req.param('id');
   const used = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM messages WHERE domain_id = ?')
     .bind(id)
@@ -286,18 +284,16 @@ app.delete('/domains/:id', async c => {
   }
   // Detach scoped resources first so the FK references never dangle: scoped
   // keys are revoked and unscoped, scoped templates become shared, scoped
-  // suppressions go with the domain, and its setup state is forgotten.
+  // suppressions go with the domain, inbox addresses go with their mail,
+  // and its setup state is forgotten.
+  await purgeAddresses(c.env, { domainId: id });
   await c.env.DB.batch([
     c.env.DB.prepare(
       'UPDATE api_keys SET domain_id = NULL, revoked_at = COALESCE(revoked_at, ?) WHERE domain_id = ?'
     ).bind(Date.now(), id),
     c.env.DB.prepare('UPDATE templates SET domain_id = NULL WHERE domain_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM suppressions WHERE domain_id = ?').bind(id),
-    c.env.DB.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').bind(
-      setupKey(id),
-      verifyKey(id),
-      probeKey(id)
-    ),
+    c.env.DB.prepare('DELETE FROM settings WHERE key IN (?, ?)').bind(verifyKey(id), probeKey(id)),
     c.env.DB.prepare('DELETE FROM domains WHERE id = ?').bind(id),
   ]);
   return c.json({ data: { ok: true } });

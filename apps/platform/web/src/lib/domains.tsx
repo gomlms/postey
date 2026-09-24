@@ -24,21 +24,23 @@ export interface DomainRow {
   address_count: number;
   /** cf-bounce DKIM found. */
   dns_ready: boolean | null;
-  probe: { status: 'none' | 'pending' | 'verified'; sent_at?: number; received_at?: number };
-  /** Last verification send (proves the domain is onboarded in this account). */
+  /** Last sending test email (proves the domain is onboarded in this account). */
   verify: { at: number; ok: boolean; to: string; error?: string } | null;
-  setup: {
-    receive: boolean;
-    local_part: string | null;
-    address_id: string | null;
-    explicit: boolean;
+  receiving: {
+    /** off: no addresses. setup: addresses, no mail has reached Postey yet.
+     *  on: mail for the domain has reached Postey. */
+    state: 'off' | 'setup' | 'on';
+    seen_at: number | null;
+    mx: boolean | null;
+    test: { sent_at: number | null; to: string | null; auto: number };
+    test_missing: boolean;
   };
-  live: { routing_mx: boolean | null; events_seen: boolean | null };
+  events_seen: boolean | null;
   in_setup: boolean;
 }
 
-/** A pending probe should land in seconds; after this it reads as a miss. */
-export const PROBE_WAIT_MS = 120_000;
+/** A test email should land in seconds. */
+export const TEST_WAIT_MS = 120_000;
 
 /* ── where each capability stands ──────────────────────────────────── */
 
@@ -54,6 +56,10 @@ export interface Lane {
 export const refused = (d: DomainRow): boolean =>
   d.status === 'pending' && d.dns_ready === true && d.verify !== null && !d.verify.ok;
 
+/** Sending was on until Cloudflare refused a send (the send worker then
+ *  moves the domain back to pending). */
+export const stopped = (d: DomainRow): boolean => d.status === 'pending' && d.onboarded_at !== null;
+
 export function sendingLane(d: DomainRow): Lane {
   if (d.status === 'archived') return { tone: 'off', label: 'Archived' };
   if (d.status === 'active') return { tone: 'on', label: 'On' };
@@ -61,33 +67,32 @@ export function sendingLane(d: DomainRow): Lane {
     return { tone: 'bad', label: 'Needs attention', hint: 'Cloudflare refused a test send' };
   if (d.dns_ready)
     return { tone: 'checking', label: 'Checking', hint: 'DKIM found · sending a test email' };
+  if (stopped(d))
+    return { tone: 'bad', label: 'Stopped', hint: 'Cloudflare stopped accepting its sends' };
   return { tone: 'you', label: 'Your turn', hint: 'Onboard in Email Sending' };
 }
 
-export const probeMissed = (d: DomainRow): boolean =>
-  d.status === 'active' &&
-  d.probe.status === 'pending' &&
-  d.live.routing_mx === true &&
-  Date.now() - (d.probe.sent_at ?? 0) > PROBE_WAIT_MS;
+/** A receiving test email is on its way right now. */
+export const testInFlight = (d: DomainRow): boolean =>
+  d.receiving.test.sent_at !== null &&
+  !d.receiving.test_missing &&
+  (d.receiving.seen_at ?? 0) < d.receiving.test.sent_at &&
+  Date.now() - d.receiving.test.sent_at < TEST_WAIT_MS;
 
 export function receivingLane(d: DomainRow): Lane {
-  if (d.probe.status === 'verified') {
-    const hint =
-      d.address_count > 1
-        ? `${d.address_count} addresses`
-        : d.setup.local_part && d.setup.address_id
-          ? `${d.setup.local_part}@`
-          : undefined;
-    return { tone: 'on', label: 'On', hint };
+  const r = d.receiving;
+  if (r.state === 'off') return { tone: 'off', label: 'Off' };
+  const count = `${d.address_count} address${d.address_count === 1 ? '' : 'es'}`;
+  if (r.state === 'on') {
+    return r.test_missing
+      ? { tone: 'bad', label: 'Needs attention', hint: "The last test email didn't arrive" }
+      : { tone: 'on', label: 'On', hint: count };
   }
-  if (!d.setup.receive || d.status === 'archived') return { tone: 'off', label: 'Off' };
-  if (d.live.routing_mx !== true)
-    return { tone: 'you', label: 'Your turn', hint: 'Turn on Email Routing' };
-  if (d.status !== 'active') {
-    return { tone: 'checking', label: 'Waiting', hint: 'The probe waits for sending' };
-  }
-  if (probeMissed(d))
-    return { tone: 'bad', label: 'Needs attention', hint: "The probe isn't arriving" };
+  if (r.mx !== true) return { tone: 'you', label: 'Your turn', hint: 'Turn on Email Routing' };
+  if (r.test_missing)
+    return { tone: 'bad', label: 'Needs attention', hint: "The test email didn't arrive" };
+  if (testInFlight(d))
+    return { tone: 'checking', label: 'Checking', hint: 'Test email on its way' };
   return { tone: 'you', label: 'Your turn', hint: 'Point the catch-all at Postey' };
 }
 
@@ -358,15 +363,16 @@ export function DomainActions({
               )}
               {d.address_count > 0 && (
                 <li>
-                  • {d.address_count} inbox address{d.address_count > 1 ? 'es' : ''} stop receiving
+                  • {d.address_count} inbox address{d.address_count > 1 ? 'es' : ''} and their
+                  stored mail are deleted
                 </li>
               )}
               <li>• Suppressions scoped to this domain are removed</li>
             </ul>
           )}
           <p className="mt-2.5 text-[11.5px] leading-relaxed text-ink-soft">
-            Cloudflare's Email Sending onboarding and DNS records stay untouched - re-adding the
-            domain later picks them right back up.
+            Nothing changes in Cloudflare: onboarding, DNS records and routing rules stay as they
+            are, and re-adding the domain later picks them right back up.
           </p>
           <ErrorNote error={run.error} />
         </ConfirmDialog>
@@ -385,7 +391,9 @@ export function DomainActions({
           <p className="text-[12.5px] leading-relaxed text-ink-soft">
             Sending from <code className="font-mono">@{d.name}</code> stops immediately - the API
             rejects new sends for it. The email history, scoped keys, and templates stay exactly as
-            they are, and unarchiving re-verifies DNS and turns sending back on.
+            they are, and unarchiving proves the account again and turns sending back on.
+            {d.address_count > 0 &&
+              ` Receiving is separate: its ${d.address_count} inbox address${d.address_count > 1 ? 'es keep' : ' keeps'} receiving until you turn receiving off.`}
           </p>
           <ErrorNote error={run.error} />
         </ConfirmDialog>

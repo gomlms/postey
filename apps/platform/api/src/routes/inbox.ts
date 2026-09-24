@@ -5,8 +5,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { zValidator } from '@hono/zod-validator';
 import { newId, notifyInboxHub, replyThreadHeaders } from '@postey/shared';
-import { routingDnsChecks } from '../lib/dns';
-import { readProbe, sendProbe } from '../lib/probe';
+import { purgeAddresses } from '../lib/inbox-purge';
 import type { Bindings, Variables } from '../types';
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -28,7 +27,7 @@ interface InboxAttachment {
  * partial index of unread rows (0006), so the cost does not grow with the
  * inbox. No per-address message totals here: they scan every stored
  * message and only one confirmation dialog wants them (see the :id route). */
-app.get('/inbox/addresses', async c => {
+app.get('/inbox/addresses', async (c) => {
   const rows = await c.env.DB.prepare(
     `SELECT a.id, a.local_part, a.domain_id, d.name AS domain_name, a.created_at,
             EXISTS (SELECT 1 FROM inbox_messages m WHERE m.address_id = a.id AND m.read_at IS NULL) AS has_unread
@@ -39,7 +38,7 @@ app.get('/inbox/addresses', async c => {
 });
 
 /** One address with its stored-message total, for the remove confirmation. */
-app.get('/inbox/addresses/:id', async c => {
+app.get('/inbox/addresses/:id', async (c) => {
   const row = await c.env.DB.prepare(
     `SELECT a.id, a.local_part, a.domain_id, d.name AS domain_name, a.created_at,
             (SELECT COUNT(*) FROM inbox_messages m WHERE m.address_id = a.id) AS message_count
@@ -63,34 +62,24 @@ app.post(
         .regex(/^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/i, 'Invalid local part'),
     })
   ),
-  async c => {
+  async (c) => {
     const { domain_id, local_part } = c.req.valid('json');
     const domain = await c.env.DB.prepare('SELECT id, name, status FROM domains WHERE id = ?')
       .bind(domain_id)
       .first<{ id: string; name: string; status: string }>();
     if (!domain) return c.json({ error: 'Domain not found' }, 404);
-    if (domain.status !== 'active') {
-      return c.json({ error: `${domain.name} is not active - verify & activate it first` }, 409);
-    }
-    // Strict: an address on a domain whose mail can't reach the inbound
-    // worker would only ever bounce. Receiving must be proven by the probe.
-    const probe = await readProbe(c.env, domain.id);
-    if (probe.status !== 'verified') {
-      return c.json(
-        {
-          error:
-            `Inbox is not on for ${domain.name} - receiving hasn't been verified. ` +
-            `Open its setup from the Domains page and finish the Email Routing steps; Postey sends ` +
-            `the probe by itself. Addresses can be created once it lands.`,
-        },
-        409
-      );
-    }
+    // No gate on routing: an address is how receiving is turned on for a
+    // domain, and the domain's page then shows the Cloudflare steps until
+    // mail for it reaches Postey. Until then nothing can arrive, so nothing
+    // is lost.
     if (local_part.toLowerCase().startsWith('unsubscribe')) {
       return c.json({ error: 'unsubscribe@ is reserved for the suppression handler' }, 409);
     }
     if (/^postey-(probe|verify)/i.test(local_part)) {
-      return c.json({ error: 'postey-probe@ and postey-verify@ are reserved for verification' }, 409);
+      return c.json(
+        { error: 'postey-probe@ and postey-verify@ are reserved for verification' },
+        409
+      );
     }
     const id = newId('adr');
     try {
@@ -109,58 +98,10 @@ app.post(
   }
 );
 
-app.delete('/inbox/addresses/:id', async c => {
-  const id = c.req.param('id');
-  // Stored bodies AND their attachment blobs go with the address - no
-  // orphaned R2 objects. The manifest in each body names its blobs.
-  const keys = await c.env.DB.prepare(
-    'SELECT body_r2_key FROM inbox_messages WHERE address_id = ? AND body_r2_key IS NOT NULL'
-  )
-    .bind(id)
-    .all<{ body_r2_key: string }>();
-  await Promise.all(
-    keys.results.map(async k => {
-      try {
-        const obj = await c.env.BODIES.get(k.body_r2_key);
-        const manifest = obj
-          ? ((await obj.json()) as { attachments?: InboxAttachment[] }).attachments
-          : undefined;
-        await Promise.all((manifest ?? []).map(a => c.env.BODIES.delete(a.key).catch(() => undefined)));
-        await c.env.BODIES.delete(k.body_r2_key);
-      } catch {
-        /* a missing body must not block address removal */
-      }
-    })
-  );
-  await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM inbox_messages WHERE address_id = ?').bind(id),
-    c.env.DB.prepare('DELETE FROM inbox_addresses WHERE id = ?').bind(id),
-  ]);
+app.delete('/inbox/addresses/:id', async (c) => {
+  // Stored bodies AND their attachment blobs go with the address.
+  await purgeAddresses(c.env, { addressId: c.req.param('id') });
   return c.json({ data: { ok: true } });
-});
-
-/* ── receiving verification (see lib/probe.ts) ─────────────────── */
-
-app.get('/inbox/receiving/:domainId', async c => {
-  const domain = await c.env.DB.prepare('SELECT id, name, status FROM domains WHERE id = ?')
-    .bind(c.req.param('domainId'))
-    .first<{ id: string; name: string; status: string }>();
-  if (!domain) return c.json({ error: 'Domain not found' }, 404);
-  const [dns, probe] = await Promise.all([routingDnsChecks(domain.name), readProbe(c.env, domain.id)]);
-  return c.json({ data: { domain: domain.name, dns, probe } });
-});
-
-app.post('/inbox/receiving/:domainId/probe', async c => {
-  const domain = await c.env.DB.prepare('SELECT id, name, status FROM domains WHERE id = ?')
-    .bind(c.req.param('domainId'))
-    .first<{ id: string; name: string; status: string }>();
-  if (!domain) return c.json({ error: 'Domain not found' }, 404);
-  if (domain.status !== 'active') {
-    return c.json({ error: `${domain.name} is not active - the probe is a real send from it` }, 409);
-  }
-  const result = await sendProbe(c.env, domain);
-  if (!result.ok) return c.json({ error: result.error }, c.env.EMAIL ? 502 : 501);
-  return c.json({ data: { status: 'pending', sent_at: result.probe.sent_at } });
 });
 
 /* ── messages ────────────────────────────────────────────────────── */
@@ -194,7 +135,7 @@ const THREAD_LIST_SQL = `
 
 const stripReply = (subject: string): string => subject.replace(/^\s*((re|fwd?|fw)\s*:\s*)+/i, '');
 
-app.get('/inbox/messages', async c => {
+app.get('/inbox/messages', async (c) => {
   const addressId = c.req.query('address_id') || null;
   const limit = Math.min(Number(c.req.query('limit') ?? 50), 100);
   const inbound = await c.env.DB.prepare(THREAD_LIST_SQL)
@@ -203,7 +144,7 @@ app.get('/inbox/messages', async c => {
 
   /* Our replies inside these threads: they move a thread's "last activity"
    * and tell the list whether the ball is in our court or theirs. */
-  const inboundIds = inbound.results.map(r => r.id);
+  const inboundIds = inbound.results.map((r) => r.id);
   const ourReplies = new Map<string, { created_at: number; status: string }>();
   for (let i = 0; i < inboundIds.length; i += 50) {
     const slice = inboundIds.slice(i, i + 50);
@@ -271,11 +212,16 @@ app.get('/inbox/messages', async c => {
       existing.oldest_subject = r.subject;
     }
   }
-  const threadRows: ThreadRow[] = [...threads.values()].map(({ oldest_subject, oldest_at: _o, ...t }) => ({
-    ...t,
-    // A thread we started shows the original subject, not "Re: Re: ..."
-    subject: t.id.startsWith('msg') || t.thread_count > 1 ? stripReply(oldest_subject) || oldest_subject : oldest_subject,
-  }));
+  const threadRows: ThreadRow[] = [...threads.values()].map(
+    ({ oldest_subject, oldest_at: _o, ...t }) => ({
+      ...t,
+      // A thread we started shows the original subject, not "Re: Re: ..."
+      subject:
+        t.id.startsWith('msg') || t.thread_count > 1
+          ? stripReply(oldest_subject) || oldest_subject
+          : oldest_subject,
+    })
+  );
 
   /* Threads STARTED from the Inbox (dashboard-composed: api_key_id NULL, not
    * a reply) show as sent rows until the first answer arrives - after that
@@ -291,13 +237,21 @@ app.get('/inbox/messages', async c => {
      ORDER BY m.created_at DESC LIMIT ?`
   )
     .bind(...(addressId ? [addressId, limit] : [limit]))
-    .all<{ id: string; address_id: string; from_email: string; to_json: string; subject: string; status: string; created_at: number }>();
+    .all<{
+      id: string;
+      address_id: string;
+      from_email: string;
+      to_json: string;
+      subject: string;
+      status: string;
+      created_at: number;
+    }>();
 
   const rows: ThreadRow[] = [
     ...threadRows,
     ...sentRows.results
-      .filter(r => !threads.has(r.id))
-      .map(r => ({
+      .filter((r) => !threads.has(r.id))
+      .map((r) => ({
         id: r.id,
         address_id: r.address_id,
         from_email: r.from_email,
@@ -324,7 +278,7 @@ app.get('/inbox/messages', async c => {
  * chain (msg_ or inb_) expands to the whole exchange, chronological,
  * bodies and attachments included. Reading marks inbound mail read. */
 
-app.get('/inbox/conversations/:id', async c => {
+app.get('/inbox/conversations/:id', async (c) => {
   const seed = c.req.param('id');
   const seedTable = seed.startsWith('inb') ? 'inbox_messages' : 'messages';
   const seedRow = await c.env.DB.prepare(`SELECT thread_id FROM ${seedTable} WHERE id = ?`)
@@ -371,7 +325,7 @@ app.get('/inbox/conversations/:id', async c => {
   if (outbound.length + inbound.length === 0) return c.json({ error: 'Not found' }, 404);
 
   const entries = await Promise.all([
-    ...outbound.map(async r => {
+    ...outbound.map(async (r) => {
       const body = await loadBody(r.body_r2_key as string | null);
       return {
         kind: 'outbound' as const,
@@ -382,11 +336,14 @@ app.get('/inbox/conversations/:id', async c => {
         status: r.status as string,
         text: body.text,
         html: body.html,
-        attachments: (body.attachments ?? []).map(({ key: _k, ...meta }, index) => ({ index, ...meta })),
+        attachments: (body.attachments ?? []).map(({ key: _k, ...meta }, index) => ({
+          index,
+          ...meta,
+        })),
         created_at: r.created_at as number,
       };
     }),
-    ...inbound.map(async r => {
+    ...inbound.map(async (r) => {
       const body = await loadBody(r.body_r2_key as string | null);
       return {
         kind: 'inbound' as const,
@@ -397,7 +354,10 @@ app.get('/inbox/conversations/:id', async c => {
         subject: r.subject as string,
         text: body.text,
         html: body.html,
-        attachments: (body.attachments ?? []).map(({ key: _k, ...meta }, index) => ({ index, ...meta })),
+        attachments: (body.attachments ?? []).map(({ key: _k, ...meta }, index) => ({
+          index,
+          ...meta,
+        })),
         read_at: r.read_at as number | null,
         created_at: r.created_at as number,
       };
@@ -414,13 +374,15 @@ app.get('/inbox/conversations/:id', async c => {
     ? await c.env.DB.prepare(
         `SELECT a.id FROM inbox_addresses a JOIN domains d ON d.id = a.domain_id
          WHERE a.local_part || '@' || d.name = ?`
-      ).bind(ourAddress).first<{ id: string }>()
+      )
+        .bind(ourAddress)
+        .first<{ id: string }>()
     : null;
   const counterpart = firstInbound
     ? (firstInbound.from_email as string)
     : ((JSON.parse((outbound[0]?.to_json as string) ?? '[]') as string[])[0] ?? null);
 
-  const unread = inbound.filter(r => !r.read_at).map(r => r.id as string);
+  const unread = inbound.filter((r) => !r.read_at).map((r) => r.id as string);
   if (unread.length > 0) {
     await c.env.DB.prepare(
       `UPDATE inbox_messages SET read_at = ? WHERE id IN (${unread.map(() => '?').join(', ')}) AND read_at IS NULL`
@@ -443,7 +405,7 @@ app.get('/inbox/conversations/:id', async c => {
   });
 });
 
-app.get('/inbox/messages/:id', async c => {
+app.get('/inbox/messages/:id', async (c) => {
   const row = await c.env.DB.prepare('SELECT * FROM inbox_messages WHERE id = ?')
     .bind(c.req.param('id'))
     .first<{
@@ -508,7 +470,7 @@ app.get('/inbox/messages/:id', async c => {
 
 /** Stream one inbound attachment - index addresses the manifest in the body
  *  JSON, same contract as the outbound /messages/:id/attachments/:idx. */
-app.get('/inbox/messages/:id/attachments/:idx', async c => {
+app.get('/inbox/messages/:id/attachments/:idx', async (c) => {
   const idx = Number(c.req.param('idx'));
   if (!Number.isInteger(idx) || idx < 0 || idx > 19) return c.json({ error: 'Not found' }, 404);
   const row = await c.env.DB.prepare('SELECT body_r2_key FROM inbox_messages WHERE id = ?')
@@ -517,7 +479,9 @@ app.get('/inbox/messages/:id/attachments/:idx', async c => {
   if (!row?.body_r2_key) return c.json({ error: 'Not found' }, 404);
   const bodyObj = await c.env.BODIES.get(row.body_r2_key);
   if (!bodyObj) return c.json({ error: 'Not found' }, 404);
-  const manifest = ((await bodyObj.json()) as { attachments?: InboxAttachment[] }).attachments?.[idx];
+  const manifest = ((await bodyObj.json()) as { attachments?: InboxAttachment[] }).attachments?.[
+    idx
+  ];
   if (!manifest) return c.json({ error: 'Not found' }, 404);
   const file = await c.env.BODIES.get(manifest.key);
   if (!file) return c.json({ error: 'Not found' }, 404);
@@ -564,13 +528,17 @@ function decodeAttachments(
   for (const att of input ?? []) {
     let bytes: Uint8Array;
     try {
-      bytes = Uint8Array.from(atob(att.content), ch => ch.charCodeAt(0));
+      bytes = Uint8Array.from(atob(att.content), (ch) => ch.charCodeAt(0));
     } catch {
       return { error: `${att.filename}: content is not valid base64` };
     }
     total += bytes.byteLength;
     if (total > 4 * 1024 * 1024) return { error: 'Attachments exceed the 4 MiB total limit' };
-    files.push({ filename: att.filename, type: att.content_type || 'application/octet-stream', bytes });
+    files.push({
+      filename: att.filename,
+      type: att.content_type || 'application/octet-stream',
+      bytes,
+    });
   }
   return files;
 }
@@ -605,7 +573,7 @@ async function storeAttachments(
 const emailAttachments = (files: DecodedFile[]): object =>
   files.length
     ? {
-        attachments: files.map(f => ({
+        attachments: files.map((f) => ({
           content: f.bytes.buffer.slice(
             f.bytes.byteOffset,
             f.bytes.byteOffset + f.bytes.byteLength
@@ -635,9 +603,12 @@ app.post(
       attachments: attachmentsInput,
     })
   ),
-  async c => {
+  async (c) => {
     if (!c.env.EMAIL) {
-      return c.json({ error: 'This instance predates compose - run an update from postey.app.' }, 501);
+      return c.json(
+        { error: 'This instance predates compose - run an update from postey.app.' },
+        501
+      );
     }
     const input = c.req.valid('json');
     const address = await c.env.DB.prepare(
@@ -651,7 +622,7 @@ app.post(
       return c.json({ error: `${address.domain_name} is not active - activate it to send` }, 409);
     }
 
-    const recipients = [...new Set(input.to.map(t => t.toLowerCase()))];
+    const recipients = [...new Set(input.to.map((t) => t.toLowerCase()))];
     const suppressed = await c.env.DB.prepare(
       `SELECT address FROM suppressions WHERE address IN (${recipients.map(() => '?').join(', ')}) LIMIT 1`
     )
@@ -675,7 +646,11 @@ app.post(
     const manifest = await storeAttachments(c.env.BODIES, id, files);
     await c.env.BODIES.put(
       bodyKey,
-      JSON.stringify({ html, text: input.text, ...(manifest.length ? { attachments: manifest } : {}) })
+      JSON.stringify({
+        html,
+        text: input.text,
+        ...(manifest.length ? { attachments: manifest } : {}),
+      })
     );
 
     await c.env.DB.batch([
@@ -683,8 +658,18 @@ app.post(
         `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
            subject, body_r2_key, status, created_at)
          VALUES (?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?)`
-      ).bind(id, id, address.d_id, fromEmail, JSON.stringify(recipients), fromEmail, input.subject, bodyKey, now),
-      ...recipients.map(r =>
+      ).bind(
+        id,
+        id,
+        address.d_id,
+        fromEmail,
+        JSON.stringify(recipients),
+        fromEmail,
+        input.subject,
+        bodyKey,
+        now
+      ),
+      ...recipients.map((r) =>
         c.env.DB.prepare(
           "INSERT INTO message_recipients (message_id, address, kind, status, updated_at) VALUES (?, ?, 'to', 'queued', ?)"
         ).bind(id, r, now)
@@ -695,7 +680,12 @@ app.post(
     ]);
     // Other open tabs see the new sent thread without a reload.
     c.executionCtx.waitUntil(
-      notifyInboxHub(c.env.INBOX_HUB, { type: 'inbox.message', id, address_id: input.address_id, thread_id: id })
+      notifyInboxHub(c.env.INBOX_HUB, {
+        type: 'inbox.message',
+        id,
+        address_id: input.address_id,
+        thread_id: id,
+      })
     );
 
     try {
@@ -752,9 +742,12 @@ app.post(
       attachments: attachmentsInput,
     })
   ),
-  async c => {
+  async (c) => {
     if (!c.env.EMAIL) {
-      return c.json({ error: 'This instance predates replies - run an update from postey.app.' }, 501);
+      return c.json(
+        { error: 'This instance predates replies - run an update from postey.app.' },
+        501
+      );
     }
     const input = c.req.valid('json');
     if (!input.html && !input.text) return c.json({ error: 'A reply body is required' }, 422);

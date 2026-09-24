@@ -13,7 +13,8 @@ import {
   DomainActions,
   ExternalLink,
   LaneChip,
-  probeMissed,
+  stopped,
+  testInFlight,
   receivingLane,
   refused,
   sendingLane,
@@ -24,7 +25,7 @@ import {
   type DomainRow,
 } from '@/lib/domains';
 import { useInstanceConfig } from '@/lib/instance';
-import { Button, ErrorNote, Skeleton } from '@/lib/ui';
+import { Button, ConfirmDialog, ErrorNote, Skeleton } from '@/lib/ui';
 
 /* A domain's page: one card per capability. Each card lists only the steps
  * you do in Cloudflare, with Postey's automatic checks under the step they
@@ -243,7 +244,7 @@ const LinkButton = ({
 /* ── Sending ─────────────────────────────────────────────────────── */
 
 function DeliveryTracking({ d, cf }: { d: DomainRow; cf: CfLinks }): ReactElement {
-  const done = d.live.events_seen === true;
+  const done = d.events_seen === true;
   return (
     <Step n="+" state={done ? 'done' : 'later'} title="Delivery tracking" optional={!done}>
       {done ? (
@@ -409,6 +410,13 @@ function SendingCard({
         >
           {!dkim && (
             <>
+              {stopped(d) && (
+                <Alert>
+                  Sending was on until Cloudflare refused a send from {d.name}: it is no longer
+                  onboarded to Email Sending in this account. Onboard it again and Postey turns
+                  sending back on by itself.
+                </Alert>
+              )}
               <Clicks
                 items={[
                   <>
@@ -478,6 +486,99 @@ function SendingCard({
 
 /* ── Receiving ───────────────────────────────────────────────────── */
 
+interface AddressRow {
+  id: string;
+  local_part: string;
+  domain_id: string;
+}
+
+/** The receiving test email's line in a Postey checks box. */
+function TestLine({ d, first }: { d: DomainRow; first: string }): ReactElement {
+  const r = d.receiving;
+  const to = r.test.to ?? first;
+  if (d.status !== 'active') {
+    return (
+      <CheckLine state="wait" right="waits for sending">
+        Postey sends a test email to {first}
+      </CheckLine>
+    );
+  }
+  if (r.test_missing) {
+    return (
+      <CheckLine state="bad" right={`sent ${fmtWhen(r.test.sent_at)}`}>
+        Test email to {to} didn't arrive
+      </CheckLine>
+    );
+  }
+  if (testInFlight(d)) {
+    return (
+      <CheckLine state="live" right={`sent ${fmtWhen(r.test.sent_at)}`}>
+        Test email to {to} on its way
+      </CheckLine>
+    );
+  }
+  return (
+    <CheckLine state="wait">
+      {r.mx
+        ? `Postey sends a test email to ${first}`
+        : `Postey sends a test email to ${first} once Email Routing is on`}
+    </CheckLine>
+  );
+}
+
+function TurnOffReceiving({ d, onDone }: { d: DomainRow; onDone: () => void }): ReactElement {
+  const [open, setOpen] = useState(false);
+  const footprint = useQuery({
+    queryKey: ['receiving-footprint', d.id],
+    queryFn: () =>
+      api.get<{ addresses: number; messages: number }>(`/api/domains/${d.id}/receiving`),
+    enabled: open,
+  });
+  const off = useMutation({
+    mutationFn: () => api.delete(`/api/domains/${d.id}/receiving`),
+    onSuccess: () => {
+      setOpen(false);
+      onDone();
+    },
+  });
+  const f = footprint.data;
+  return (
+    <>
+      <LinkButton onClick={() => setOpen(true)}>Turn off receiving</LinkButton>
+      {open && (
+        <ConfirmDialog
+          title={`Turn off receiving for ${d.name}?`}
+          sub="This cannot be undone."
+          confirmLabel="Turn off receiving"
+          confirmWord={f && f.messages > 0 ? d.name : undefined}
+          busy={off.isPending || !f}
+          onConfirm={() => off.mutate()}
+          onCancel={() => {
+            off.reset();
+            setOpen(false);
+          }}
+        >
+          <p className="text-[12.5px] leading-relaxed text-ink-soft">
+            {f
+              ? `Removes ${f.addresses} address${f.addresses === 1 ? '' : 'es'}${
+                  f.messages > 0
+                    ? ` and ${f.messages} stored email${f.messages === 1 ? '' : 's'}`
+                    : ''
+                }. `
+              : 'Removes its addresses and their stored mail. '}
+            Mail to any address @{d.name} is rejected from now on.
+          </p>
+          <p className="mt-2.5 text-[11.5px] leading-relaxed text-ink-soft">
+            Nothing changes in Cloudflare. Email Routing and the catch-all stay as you set them;
+            remove them there if nothing else uses them.
+          </p>
+          <ErrorNote error={off.error ?? footprint.error} />
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+
 function ReceivingCard({
   d,
   detail,
@@ -489,74 +590,46 @@ function ReceivingCard({
   cf: CfLinks;
   onChange: () => void;
 }): ReactElement {
-  const [local, setLocal] = useState(d.setup.local_part ?? 'support');
-  const receive = useMutation({
-    mutationFn: (on: boolean) =>
-      api.put(`/api/domains/${d.id}/setup`, {
-        receive: on,
-        local_part: on && local.trim() ? local.trim().toLowerCase() : null,
-      }),
-    onSettled: onChange,
+  const [local, setLocal] = useState('support');
+  const all = useQuery({
+    queryKey: ['inbox-addresses'],
+    queryFn: () => api.get<AddressRow[]>('/api/inbox/addresses'),
   });
-  const probe = useMutation({
-    mutationFn: () => api.post(`/api/inbox/receiving/${d.id}/probe`),
+  const create = useMutation({
+    mutationFn: () =>
+      api.post('/api/inbox/addresses', { domain_id: d.id, local_part: local.trim().toLowerCase() }),
+    onSuccess: onChange,
+  });
+  const test = useMutation({
+    mutationFn: () => api.post(`/api/domains/${d.id}/receiving/test`),
     onSettled: onChange,
   });
 
+  const r = d.receiving;
   const lane = receivingLane(d);
   const zone = detail.zone?.zone ?? d.zone_name ?? d.name;
   const sub = zone !== d.name;
   const label = sub ? d.name.slice(0, d.name.length - zone.length - 1) : d.name;
   const active = d.status === 'active';
+  const addresses = (all.data ?? []).filter((a) => a.domain_id === d.id);
+  const first = `${addresses[0]?.local_part ?? 'postey-probe'}@${d.name}`;
 
-  if (d.probe.status === 'verified') {
-    const address =
-      d.setup.address_id && d.setup.local_part ? `${d.setup.local_part}@${d.name}` : null;
-    return (
-      <Card
-        title="Receiving"
-        lane={<LaneChip lane={lane} />}
-        intro={
-          <Intro>
-            Mail to this domain's inbox addresses lands in Postey. Mail to any other address
-            bounces.
-          </Intro>
-        }
-        foot={
-          <>
-            <span>Add more addresses from the inbox.</span>
-            <Link to="/inbox" className="font-medium text-ink underline underline-offset-[3px]">
-              Open the inbox
-            </Link>
-          </>
-        }
-      >
-        <Facts
-          rows={[
-            ...(address && d.setup.address_id
-              ? ([
-                  [
-                    'Address',
-                    <Link
-                      key="addr"
-                      to="/inbox"
-                      search={{ addr: d.setup.address_id }}
-                      className="underline underline-offset-[3px]"
-                    >
-                      {address}
-                    </Link>,
-                  ],
-                ] as [string, ReactNode][])
-              : []),
-            ['Addresses', String(d.address_count)],
-            ['Proven by', `probe delivered · ${fmtWhen(d.probe.received_at)}`],
-          ]}
-        />
-      </Card>
-    );
-  }
+  const addressList = (
+    <span className="flex flex-wrap gap-1.5">
+      {addresses.map((a) => (
+        <Link
+          key={a.id}
+          to="/inbox"
+          search={{ addr: a.id }}
+          className="rounded-md bg-paper-deep px-2 py-0.5 font-mono text-[12px] text-ink hover:underline"
+        >
+          {a.local_part}@{d.name}
+        </Link>
+      ))}
+    </span>
+  );
 
-  if (!d.setup.receive || d.status === 'archived') {
+  if (r.state === 'off') {
     return (
       <Card
         title="Receiving"
@@ -568,80 +641,137 @@ function ReceivingCard({
           </Intro>
         }
       >
-        {d.status === 'archived' ? (
-          <p className="py-3.5 text-xs text-ink-soft">Unarchive the domain to set up receiving.</p>
-        ) : (
-          <div className="grid gap-2.5 py-3.5">
-            <form
-              className="flex flex-wrap gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                receive.mutate(true);
-              }}
-            >
-              <span className="flex min-w-0 flex-1 items-center rounded-[10px] border border-line bg-card pr-3 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
-                <input
-                  id="receive-local-part"
-                  aria-label="Address"
-                  value={local}
-                  onChange={(e) => setLocal(e.target.value)}
-                  className="min-w-0 flex-1 bg-transparent px-3 py-1.5 font-mono text-[12.5px] text-ink outline-none"
-                />
-                <span className="shrink-0 font-mono text-[11px] text-ink-soft">@{d.name}</span>
-              </span>
-              <Button type="submit" variant="ghost" disabled={receive.isPending}>
-                {receive.isPending ? 'Saving…' : 'Set up receiving'}
-              </Button>
-            </form>
-            <p className="text-[11.5px] leading-normal text-ink-soft">
-              Two steps in Cloudflare:{' '}
-              {sub
-                ? `add ${label} to Email Routing under ${zone}`
-                : `turn on Email Routing for ${d.name}`}
-              , then point the catch-all at Postey.
-              {sub && ` ${zone}'s own mail isn't affected.`}
-            </p>
-            {!sub && (
-              <Caution>
-                Email Routing replaces {d.name}'s MX records. If {d.name} gets mail somewhere else
-                today, that mail moves to Cloudflare. A subdomain like mail.{d.name} avoids this.
-              </Caution>
-            )}
-            <ErrorNote error={receive.error} />
-          </div>
-        )}
+        <div className="grid gap-2.5 py-3.5">
+          <form
+            className="flex flex-wrap gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (local.trim()) create.mutate();
+            }}
+          >
+            <span className="flex min-w-0 flex-1 items-center rounded-[10px] border border-line bg-card pr-3 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
+              <input
+                id="receive-local-part"
+                aria-label="Address"
+                value={local}
+                onChange={(e) => setLocal(e.target.value)}
+                className="min-w-0 flex-1 bg-transparent px-3 py-1.5 font-mono text-[12.5px] text-ink outline-none"
+              />
+              <span className="shrink-0 font-mono text-[11px] text-ink-soft">@{d.name}</span>
+            </span>
+            <Button type="submit" variant="ghost" disabled={create.isPending || !local.trim()}>
+              {create.isPending ? 'Setting up…' : 'Set up receiving'}
+            </Button>
+          </form>
+          <p className="text-[11.5px] leading-normal text-ink-soft">
+            Creates the address now. Then two steps in Cloudflare:{' '}
+            {sub
+              ? `add ${label} to Email Routing under ${zone}`
+              : `turn on Email Routing for ${d.name}`}
+            , and point the catch-all at Postey.
+            {sub && ` ${zone}'s own mail isn't affected.`}
+          </p>
+          {!sub && (
+            <Caution>
+              Email Routing replaces {d.name}'s MX records. If {d.name} gets mail somewhere else
+              today, that mail moves to Cloudflare. A subdomain like mail.{d.name} avoids this.
+            </Caution>
+          )}
+          <ErrorNote error={create.error} />
+        </div>
       </Card>
     );
   }
 
-  const mx = d.live.routing_mx === true;
-  const missed = probeMissed(d);
-  const address = d.setup.local_part ? `${d.setup.local_part}@${d.name}` : null;
+  if (r.state === 'on') {
+    return (
+      <Card
+        title="Receiving"
+        lane={<LaneChip lane={lane} />}
+        intro={
+          <Intro>
+            Mail to these addresses lands in the inbox. Mail to any other address @{d.name} is
+            rejected.
+          </Intro>
+        }
+        foot={
+          <>
+            <span>Add or remove addresses in the inbox.</span>
+            <TurnOffReceiving d={d} onDone={onChange} />
+          </>
+        }
+      >
+        <Facts
+          rows={[
+            ['Addresses', addressList],
+            ['Mail last reached Postey', fmtWhen(r.seen_at)],
+          ]}
+        />
+        <div className="grid justify-items-start gap-2 border-t border-[#efe8dc] py-3 text-[12px] text-ink-soft">
+          {r.test_missing ? (
+            <>
+              <Alert>
+                The test email sent {fmtWhen(r.test.sent_at)} to {r.test.to} never reached Postey.
+                Check that {zone}'s catch-all (or the rule for that address) still sends to{' '}
+                <WorkerName name={cf.inbound} />.
+              </Alert>
+              <span className="flex flex-wrap gap-2">
+                <ExternalLink href={cf.zone(d.zone_id, 'catch-all')}>
+                  Open {d.zone_id ? 'the catch-all rule' : 'Email Routing'}
+                </ExternalLink>
+                <Button
+                  variant="ghost"
+                  onClick={() => test.mutate()}
+                  disabled={test.isPending || !active}
+                >
+                  {test.isPending ? 'Sending…' : 'Send another'}
+                </Button>
+              </span>
+            </>
+          ) : testInFlight(d) ? (
+            <CheckLine state="live" right={`sent ${fmtWhen(r.test.sent_at)}`}>
+              Test email to {r.test.to} on its way
+            </CheckLine>
+          ) : (
+            <span className="flex w-full flex-wrap items-center justify-between gap-2">
+              <span>Changed something in Cloudflare? Check that mail still gets through.</span>
+              <Button
+                variant="ghost"
+                onClick={() => test.mutate()}
+                disabled={test.isPending || !active}
+              >
+                {test.isPending ? 'Sending…' : 'Send a test email'}
+              </Button>
+            </span>
+          )}
+          <ErrorNote error={test.error} />
+        </div>
+      </Card>
+    );
+  }
+
+  const mx = r.mx === true;
+  const missing = r.test_missing;
 
   return (
     <Card
       title="Receiving"
       lane={<LaneChip lane={lane} />}
       intro={
-        address ? (
-          <p className="break-all font-mono text-[17px] font-bold tracking-tight text-ink">
-            {address}
-            <span className="mt-0.5 block font-sans text-[11.5px] font-normal tracking-normal text-ink-soft">
-              Created once a probe email gets through.
-            </span>
-          </p>
-        ) : (
-          <Intro>Mail to addresses @{d.name} will land in Postey's inbox.</Intro>
-        )
+        <div className="grid gap-1.5">
+          {addressList}
+          <Intro>
+            Mail to {addresses.length > 1 ? 'these addresses' : 'this address'} reaches Postey once
+            the steps below are done.
+          </Intro>
+        </div>
       }
       foot={
         <>
           <span>
-            {active
-              ? 'Probes go out every few minutes, and when you come back to this tab.'
-              : 'The probe is a real email from the domain, so it waits for sending.'}
+            Any email that reaches Postey for {d.name} proves it, including one you send yourself.
           </span>
-          <LinkButton onClick={() => receive.mutate(false)}>Turn off receiving</LinkButton>
+          <TurnOffReceiving d={d} onDone={onChange} />
         </>
       }
     >
@@ -720,12 +850,12 @@ function ReceivingCard({
 
         <Step
           n={2}
-          state={missed ? 'warn' : mx ? 'now' : 'later'}
+          state={missing ? 'warn' : mx ? 'now' : 'later'}
           title="Point the catch-all at Postey"
         >
-          {missed && (
+          {missing && (
             <Alert>
-              Cloudflare accepts mail for {d.name}, but the probe never reached{' '}
+              Cloudflare accepts mail for {d.name}, but the test email never reached{' '}
               <WorkerName name={cf.inbound} />. On {zone}'s Routing rules the catch-all is off, set
               to Drop or Send to an email, or points at another Worker.
             </Alert>
@@ -750,72 +880,54 @@ function ReceivingCard({
           {sub && (
             <Caution>
               The catch-all covers every address in {zone}, so {zone}'s unmatched mail also comes
-              here and bounces. Explicit rules like hi@{zone} keep working.
+              here and is rejected. Explicit rules like hi@{zone} keep working.
             </Caution>
           )}
           <span className="flex flex-wrap gap-2">
             <ExternalLink href={cf.zone(d.zone_id, 'catch-all')}>
               Open {d.zone_id ? 'the catch-all rule' : 'Email Routing'}
             </ExternalLink>
-            {missed && (
-              <Button variant="ghost" onClick={() => probe.mutate()} disabled={probe.isPending}>
-                {probe.isPending ? 'Sending…' : "I've fixed it · send again"}
+            {active && mx && !testInFlight(d) && (
+              <Button variant="ghost" onClick={() => test.mutate()} disabled={test.isPending}>
+                {test.isPending
+                  ? 'Sending…'
+                  : missing
+                    ? "I've fixed it · send another"
+                    : 'Send a test email'}
               </Button>
             )}
           </span>
-          <Alternative label="Already using the catch-all? Add rules per address instead">
+          <Alternative label="Already using the catch-all? Add a rule per address instead">
             <Clicks
               items={[
                 <>
                   <Ui>Routing rules</Ui> › <Ui>+ Create routing rule</Ui>
                 </>,
                 <>
-                  <Ui>Email pattern</Ui>: <Val>{d.setup.local_part ?? 'support'}</Val> @{' '}
+                  <Ui>Email pattern</Ui>: <Val>{addresses[0]?.local_part ?? 'support'}</Val> @{' '}
                   <Val>{d.name}</Val>
                 </>,
                 <>
                   <Ui>Action</Ui>: <Val>Send to a Worker</Val> · <Ui>Destination</Ui>:{' '}
                   <WorkerName name={cf.inbound} /> › <Ui>Save</Ui>
                 </>,
-                <>
-                  Repeat for <Val>postey-probe</Val> @ <Val>{d.name}</Val>, the address Postey's
-                  probe goes to
-                </>,
-                <>
-                  <Ui>Settings</Ui> › turn on <Ui>Subaddressing</Ui>. The probe is sent to{' '}
-                  <Val>postey-probe+…</Val>, which needs it to match the rule.
-                </>,
               ]}
             />
-            <span>Every inbox address you add later needs its own rule too.</span>
+            <span>
+              Repeat for every address on this domain, including ones you add later. Postey's test
+              email goes to {first}, so this rule is enough to prove receiving.
+            </span>
             <ExternalLink href={cf.zone(d.zone_id, 'new-rule')}>Create a routing rule</ExternalLink>
           </Alternative>
           <Checks>
-            <CheckLine
-              state={
-                !active
-                  ? 'wait'
-                  : missed
-                    ? 'bad'
-                    : mx && d.probe.status === 'pending'
-                      ? 'live'
-                      : 'wait'
-              }
-              right={
-                !active
-                  ? 'waits for sending'
-                  : missed
-                    ? `none since ${fmtWhen(d.probe.sent_at)}`
-                    : d.probe.status === 'pending'
-                      ? `sent ${fmtWhen(d.probe.sent_at)}`
-                      : undefined
-              }
-            >
-              Probe email from {d.name} arrives
-            </CheckLine>
-            {address && <CheckLine state="wait">Then {address} is created</CheckLine>}
+            <TestLine d={d} first={first} />
+            {!active && (
+              <CheckLine state="wait">
+                Or send any email to {first} yourself. It counts the same.
+              </CheckLine>
+            )}
           </Checks>
-          <ErrorNote error={probe.error ?? receive.error} />
+          <ErrorNote error={test.error} />
         </Step>
       </ol>
     </Card>
@@ -837,7 +949,10 @@ function DomainPage(): ReactElement {
   const detail = useQuery({
     queryKey: ['domain-setup', id],
     queryFn: () => api.get<SetupDetail>(`/api/domains/${id}/setup`),
-    refetchInterval: (q) => (q.state.data?.domain.in_setup === false ? false : 5000),
+    refetchInterval: (q) => {
+      const v = q.state.data?.domain;
+      return v && !v.in_setup && !testInFlight(v) ? false : 5000;
+    },
     refetchIntervalInBackground: true,
   });
   const refresh = (): void => {
@@ -846,24 +961,24 @@ function DomainPage(): ReactElement {
     void qc.invalidateQueries({ queryKey: ['inbox-addresses'] });
   };
   const probe = useMutation({
-    mutationFn: () => api.post(`/api/inbox/receiving/${id}/probe`),
+    mutationFn: () => api.post(`/api/domains/${id}/receiving/test`),
     onSettled: refresh,
   });
 
   const d = detail.data?.domain;
 
   // Coming back from the Cloudflare tab with receiving unproven: send a
-  // fresh probe right away instead of waiting for the next scheduled one.
+  // test email right away instead of waiting for the next scheduled one.
   const lastReturnProbe = useRef(0);
   useEffect(() => {
     const onVisible = (): void => {
       if (document.visibilityState !== 'visible' || !d) return;
       const due =
         d.status === 'active' &&
-        d.setup.receive &&
-        d.probe.status !== 'verified' &&
-        d.live.routing_mx === true &&
-        Date.now() - (d.probe.sent_at ?? 0) > 60_000 &&
+        d.receiving.state === 'setup' &&
+        d.receiving.mx === true &&
+        !testInFlight(d) &&
+        Date.now() - (d.receiving.test.sent_at ?? 0) > 60_000 &&
         Date.now() - lastReturnProbe.current > 60_000;
       if (due && !probe.isPending) {
         lastReturnProbe.current = Date.now();
@@ -905,11 +1020,10 @@ function DomainPage(): ReactElement {
 
   const zone = detail.data.zone;
   const zoneName = zone?.zone ?? d.zone_name ?? d.name;
-  const verified = d.probe.status === 'verified';
-  const receiving = d.setup.receive && !verified && d.status !== 'archived';
+  const receiving = d.receiving.state === 'setup';
   const mine =
     (d.status === 'pending' && !d.dns_ready ? 1 : 0) +
-    (receiving && d.live.routing_mx !== true ? 1 : 0) +
+    (receiving && d.receiving.mx !== true ? 1 : 0) +
     (receiving ? 1 : 0);
 
   return (
@@ -952,7 +1066,7 @@ function DomainPage(): ReactElement {
           Postey checks every few seconds while this page is open, and in the background while the
           dashboard is.
         </p>
-      ) : d.in_setup && !refused(d) && !probeMissed(d) ? (
+      ) : d.in_setup && !refused(d) && !stopped(d) && !d.receiving.test_missing ? (
         <p className="rounded-[12px] bg-paper-deep px-3.5 py-2.5 text-[12.5px] text-ink-soft">
           Postey checks every few seconds while this page is open, and in the background while the
           dashboard is. Nothing here needs a button.

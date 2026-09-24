@@ -1,93 +1,92 @@
 /**
- * Receiving verification, "is this domain actually routing mail to the
- * inbound worker?", answered without credentials:
- *  - DNS (DoH): Email Routing puts route*.mx.cloudflare.net MX records on
- *    the domain. That proves routing is enabled, nothing more.
- *  - Self-probe: the instance emails postey-probe+<nonce>@domain and the
- *    inbound worker records the nonce when the catch-all delivers it,
- *    proving the whole MX → Email Routing → catch-all → worker → D1 path.
- * Probe state lives in the settings kv table, shared with the inbound
- * worker; a verified stamp persists until a new probe replaces it.
+ * The receiving test email. Receiving is proven by ANY mail reaching the
+ * inbound worker for a domain (it stamps domains.receiving_seen_at), so this
+ * is only a way to make such mail arrive without asking the person to send
+ * one. It is a real send FROM the domain, so it needs sending to be on.
+ *
+ * It goes to the domain's first inbox address - the address the person set
+ * up routing for - so both a catch-all and a per-address rule deliver it.
+ * An X-Postey-Probe header tells the inbound worker to drop it instead of
+ * storing it. Automatic sends are capped; the dashboard's "Send a test
+ * email" button always sends.
  */
 import { randomHex } from '@postey/shared';
 import type { Bindings } from '../types';
 
 export const probeKey = (domainId: string): string => `receiving_probe:${domainId}`;
 
+/** Automatic test emails while receiving is unproven: at most this many,
+ *  this far apart. After that only a click (or coming back to the tab)
+ *  sends one, so an unfinished setup never mails in a loop. */
+export const AUTO_PROBES = 4;
+export const AUTO_PROBE_EVERY_MS = 5 * 60_000;
+
 interface ProbeState {
-  nonce: string;
   sent_at: number;
-  received_at: number | null;
+  to: string;
+  /** Automatic sends since the last manual one. */
+  auto: number;
 }
 
 export interface ProbeView {
-  status: 'none' | 'pending' | 'verified';
-  sent_at?: number;
-  received_at?: number;
+  /** Last test email: when and to whom. */
+  sent_at: number | null;
+  to: string | null;
+  auto: number;
 }
 
 export function parseProbe(json: string | null | undefined): ProbeView {
-  if (!json) return { status: 'none' };
   try {
-    const state = JSON.parse(json) as ProbeState;
-    return state.received_at
-      ? { status: 'verified', sent_at: state.sent_at, received_at: state.received_at }
-      : { status: 'pending', sent_at: state.sent_at };
+    const s = json ? (JSON.parse(json) as Partial<ProbeState>) : null;
+    return { sent_at: s?.sent_at ?? null, to: s?.to ?? null, auto: s?.auto ?? 0 };
   } catch {
-    return { status: 'none' };
+    return { sent_at: null, to: null, auto: 0 };
   }
 }
 
-export async function readProbe(env: Bindings, domainId: string): Promise<ProbeView> {
-  const row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?')
-    .bind(probeKey(domainId))
-    .first<{ value: string }>();
-  return parseProbe(row?.value);
-}
-
-/**
- * Sends one probe. The nonce is written BEFORE sending so the inbound
- * worker can never win the race; if the send is refused the previous state
- * (e.g. an old verified stamp) is restored.
- */
+/** Sends one test email to the domain's first address (or postey-probe@). */
 export async function sendProbe(
   env: Bindings,
-  domain: { id: string; name: string }
+  domain: { id: string; name: string },
+  opts: { auto: boolean; prev: ProbeView }
 ): Promise<{ ok: true; probe: ProbeView } | { ok: false; error: string }> {
-  if (!env.EMAIL) return { ok: false, error: 'This instance predates probes - run an update from postey.app.' };
-  const prev = await env.DB.prepare('SELECT value FROM settings WHERE key = ?')
-    .bind(probeKey(domain.id))
-    .first<{ value: string }>();
-  const state: ProbeState = { nonce: randomHex(8), sent_at: Date.now(), received_at: null };
-  await env.DB.prepare(
-    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  if (!env.EMAIL)
+    return {
+      ok: false,
+      error: 'This instance predates test emails - run an update from postey.app.',
+    };
+  const first = await env.DB.prepare(
+    'SELECT local_part FROM inbox_addresses WHERE domain_id = ? ORDER BY created_at LIMIT 1'
   )
-    .bind(probeKey(domain.id), JSON.stringify(state))
-    .run();
-
+    .bind(domain.id)
+    .first<{ local_part: string }>();
+  const to = `${first?.local_part ?? 'postey-probe'}@${domain.name}`;
+  const nonce = randomHex(8);
   try {
     await env.EMAIL.send({
-      to: [`postey-probe+${state.nonce}@${domain.name}`],
+      to: [to],
       from: `postey-probe@${domain.name}`,
-      subject: `Postey receiving probe ${state.nonce}`,
-      text: "Automated probe verifying that Email Routing delivers this domain's mail to the Postey inbound worker. It is consumed by the worker and never stored as mail.",
+      subject: `Postey receiving test ${nonce}`,
+      text:
+        `Postey sent this to check that mail for ${domain.name} reaches it. ` +
+        `Postey drops it on arrival; it is never stored as inbox mail.`,
+      headers: { 'X-Postey-Probe': nonce },
     });
   } catch (raw) {
     const err = raw as Error & { code?: string };
-    if (prev) {
-      await env.DB.prepare('UPDATE settings SET value = ? WHERE key = ?')
-        .bind(prev.value, probeKey(domain.id))
-        .run();
-    } else {
-      await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(probeKey(domain.id)).run();
-    }
-    return { ok: false, error: `Probe send failed - ${err.code ?? 'E_UNKNOWN'}: ${err.message ?? ''}` };
+    return {
+      ok: false,
+      error: `Test email refused - ${err.code ?? 'E_UNKNOWN'}: ${err.message ?? ''}`,
+    };
   }
-
-  await env.DB.prepare(
-    'INSERT INTO quota_usage (day, sent) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET sent = sent + 1'
-  )
-    .bind(new Date().toISOString().slice(0, 10))
-    .run();
-  return { ok: true, probe: { status: 'pending', sent_at: state.sent_at } };
+  const state: ProbeState = { sent_at: Date.now(), to, auto: opts.auto ? opts.prev.auto + 1 : 0 };
+  await env.DB.batch([
+    env.DB.prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).bind(probeKey(domain.id), JSON.stringify(state)),
+    env.DB.prepare(
+      'INSERT INTO quota_usage (day, sent) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET sent = sent + 1'
+    ).bind(new Date(state.sent_at).toISOString().slice(0, 10)),
+  ]);
+  return { ok: true, probe: state };
 }

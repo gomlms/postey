@@ -8,12 +8,22 @@ ships separately and is not listed here.
 
 ### Changed
 
-- Each domain has its own page with two cards, Sending and Receiving. Each card lists only the steps you do in Cloudflare, and Postey's automatic checks (DKIM found, test send accepted, MX found, probe delivered) sit under the step they prove. The same page shows setup and, afterwards, how the domain runs. It replaces the setup checklist and the summary dialog.
+- Each domain has its own page with two cards, Sending and Receiving. Each card lists only the steps you do in Cloudflare, and Postey's automatic checks (DKIM found, test email accepted, MX found, mail arrived) sit under the step they prove. The same page shows setup and, afterwards, how the domain runs. It replaces the setup checklist and the summary dialog.
 - The Domains list has a Sending column and a Receiving column. Each says what that capability is doing or what your next step is, so a domain that already sends no longer looks unfinished while receiving is being set up.
 - Adding a domain asks only for its name. Receiving is turned on and off in one place, the Receiving card, which also explains what it changes. An apex domain gets a warning there that Email Routing replaces its MX records.
 - Every Cloudflare step is a numbered list of the exact buttons and fields, checked against the live dashboard. Email Sending onboarding is Zone plus a separate Subdomain field. Email Routing for a subdomain is under the zone's Settings, Subdomains, and never through Onboard Domain. The catch-all link opens the catch-all rule directly, with a step to check that it is Active.
 - Delivery tracking is set up in the dashboard (Queues, Subscriptions, Subscribe to events, where Email Service lists your sending domains), so no zone ID is needed. The terminal command is still there as an alternative. Until events arrive, the step is marked optional rather than counting as unfinished setup.
-- The Email Routing check runs while sending is still being set up, so both can be done in one Cloudflare visit. The receiving probe still waits for sending, since it is a real email from the domain.
+- Receiving is proven by mail actually reaching Postey, not by a special probe. The inbound worker records when mail for each domain last arrived: Postey's test email, a real email, even spam. The domain's page shows that time, and receiving counts as on once anything has arrived. You can send the first email yourself, so receiving can be proven before sending is set up.
+- Receiving is on exactly when a domain has inbox addresses. Set up receiving creates the address right away, instead of holding it until a probe landed, and the Inbox's New address works for every domain, with a note when its mail isn't reaching Postey yet. Addresses requested during setup on an earlier version are created by the update.
+- Turn off receiving removes the domain's addresses and their stored mail, after showing how much will go. Mail to the domain is then rejected. Nothing in Cloudflare changes, and turning receiving back on proves routing again.
+- The receiving test email goes to your real address (support@, say) and is marked so the inbound worker drops it. A per-address routing rule is now enough: the old probe went to postey-probe+…@ and needed an extra rule plus Subaddressing. Postey sends at most four automatic test emails five minutes apart, instead of one every five minutes for as long as setup stayed unfinished. After that, Send a test email sends one on demand, and a domain that is already on can be re-checked the same way.
+- The Email Routing check runs while sending is still being set up, so both can be done in one Cloudflare visit.
+- A domain whose sends Cloudflare starts refusing shows as Stopped, with what happened, instead of looking like a domain that was never set up.
+- Archiving a domain says that it stops sending only. Its inbox addresses keep receiving until you turn receiving off.
+
+### Fixed
+
+- Deleting a domain removes its inbox addresses, stored mail and attachments. They used to stay behind as orphaned rows and R2 objects.
 - The sidebar no longer shows counts for API keys and templates.
 
 ## 0.0.50 - 2026-09-11
