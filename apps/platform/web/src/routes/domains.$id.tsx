@@ -1,0 +1,968 @@
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft } from 'lucide-react';
+import { api, fmtTime, fmtWhen } from '@/lib/api';
+import {
+  Alert,
+  Alternative,
+  Caution,
+  Clicks,
+  cloudflare,
+  Command,
+  DomainActions,
+  ExternalLink,
+  LaneChip,
+  probeMissed,
+  receivingLane,
+  refused,
+  sendingLane,
+  Ui,
+  Val,
+  WorkerName,
+  type CfLinks,
+  type DomainRow,
+} from '@/lib/domains';
+import { useInstanceConfig } from '@/lib/instance';
+import { Button, ErrorNote, Skeleton } from '@/lib/ui';
+
+/* A domain's page: one card per capability. Each card lists only the steps
+ * you do in Cloudflare, with Postey's automatic checks under the step they
+ * prove. The server moves setup along by itself (lib/domain-setup.ts); this
+ * page polls it while anything is unfinished. */
+
+export const Route = createFileRoute('/domains/$id')({
+  component: DomainPage,
+});
+
+interface ZoneInfo {
+  zone: string;
+  is_subdomain: boolean;
+  cloudflare_dns: boolean;
+  apex_routing: boolean;
+}
+
+interface SetupDetail {
+  domain: DomainRow;
+  checks: { spf: boolean; dkim: boolean; mx: boolean } | null;
+  zone: ZoneInfo | null;
+}
+
+const EVENTS = [
+  'message.delivered',
+  'message.deferred',
+  'message.bounced',
+  'message.failed',
+  'message.rejected',
+  'message.complained',
+];
+
+/* ── layout pieces ───────────────────────────────────────────────── */
+
+type StepState = 'done' | 'now' | 'warn' | 'later';
+
+function Step({
+  n,
+  state,
+  title,
+  optional,
+  terminal,
+  children,
+}: {
+  n: ReactNode;
+  state: StepState;
+  title: ReactNode;
+  optional?: boolean;
+  terminal?: boolean;
+  children?: ReactNode;
+}): ReactElement {
+  return (
+    <li className="grid grid-cols-[22px_minmax(0,1fr)] gap-2.5 border-t border-[#efe8dc] py-3.5 first:border-t-0">
+      <span
+        className={`grid h-[22px] w-[22px] place-items-center rounded-full font-mono text-[11px] font-bold ${
+          state === 'done'
+            ? 'bg-ok-soft text-ok'
+            : state === 'now'
+              ? 'bg-warn text-white'
+              : state === 'warn'
+                ? 'bg-bad text-white'
+                : 'bg-paper-deep text-ink-soft'
+        }`}
+      >
+        {state === 'done' ? '✓' : state === 'warn' ? '!' : n}
+      </span>
+      <div className="min-w-0">
+        <p
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-[13.5px] font-semibold leading-snug ${
+            state === 'later' ? 'text-ink-soft' : 'text-ink'
+          }`}
+        >
+          {title}
+          <span
+            className={`rounded-[5px] px-1.5 py-px font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] ${
+              terminal ? 'bg-paper-deep text-ink-soft' : 'bg-warn-soft text-warn'
+            }`}
+          >
+            {terminal ? 'You · terminal' : 'You · Cloudflare'}
+          </span>
+          {optional && (
+            <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-ink-soft">
+              optional
+            </span>
+          )}
+        </p>
+        {children && (
+          <div className="mt-2 grid min-w-0 grid-cols-[minmax(0,1fr)] justify-items-start gap-2 text-[12px] leading-relaxed text-ink-soft">
+            {children}
+          </div>
+        )}
+      </div>
+    </li>
+  );
+}
+
+type CheckState = 'ok' | 'live' | 'bad' | 'wait';
+
+function Checks({ children }: { children: ReactNode }): ReactElement {
+  return (
+    <div className="grid w-full gap-1 rounded-[10px] border border-line-soft bg-paper px-2.5 py-2">
+      <span className="mb-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-ink-soft">
+        Postey checks
+      </span>
+      {children}
+    </div>
+  );
+}
+
+function CheckLine({
+  state,
+  right,
+  children,
+}: {
+  state: CheckState;
+  right?: ReactNode;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <div
+      className={`grid grid-cols-[14px_minmax(0,1fr)_auto] items-baseline gap-2 text-[11.5px] ${
+        state === 'ok' ? 'text-ink' : state === 'bad' ? 'text-[#7a1f16]' : 'text-ink-soft'
+      }`}
+    >
+      <span
+        className={`inline-block h-2 w-2 translate-y-px rounded-full ${
+          state === 'ok'
+            ? 'bg-ok'
+            : state === 'bad'
+              ? 'bg-bad'
+              : state === 'live'
+                ? 'animate-pulse bg-warn motion-reduce:animate-none'
+                : 'bg-line'
+        }`}
+      />
+      <span>{children}</span>
+      <span
+        className={`whitespace-nowrap font-mono text-[10.5px] ${
+          state === 'ok' ? 'text-ok' : state === 'bad' ? 'text-bad' : ''
+        }`}
+      >
+        {right}
+      </span>
+    </div>
+  );
+}
+
+function Card({
+  title,
+  lane,
+  intro,
+  children,
+  foot,
+}: {
+  title: string;
+  lane: ReactNode;
+  intro: ReactNode;
+  children: ReactNode;
+  foot?: ReactNode;
+}): ReactElement {
+  return (
+    <section className="overflow-hidden rounded-2xl border border-line-soft bg-card shadow-[0_1px_2px_rgba(30,25,18,0.04)]">
+      <header className="grid gap-1.5 px-[18px] pb-3 pt-4">
+        <div className="flex items-center justify-between gap-2.5">
+          <h2 className="text-base font-semibold text-ink">{title}</h2>
+          {lane}
+        </div>
+        {intro}
+      </header>
+      <div className="border-t border-line-soft px-[18px]">{children}</div>
+      {foot && (
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft bg-paper px-[18px] py-3 text-xs text-ink-soft">
+          {foot}
+        </footer>
+      )}
+    </section>
+  );
+}
+
+const Intro = ({ children }: { children: ReactNode }): ReactElement => (
+  <p className="text-[12.5px] leading-normal text-ink-soft">{children}</p>
+);
+
+function Facts({ rows }: { rows: [string, ReactNode][] }): ReactElement {
+  return (
+    <dl className="text-xs">
+      {rows.map(([k, v]) => (
+        <div
+          key={k}
+          className="flex items-center justify-between gap-3 border-t border-[#efe8dc] py-2.5 first:border-t-0"
+        >
+          <dt className="text-ink-soft">{k}</dt>
+          <dd className="text-right font-mono text-[11px] text-ink">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const LinkButton = ({
+  onClick,
+  children,
+}: {
+  onClick: () => void;
+  children: ReactNode;
+}): ReactElement => (
+  <button
+    type="button"
+    onClick={onClick}
+    className="font-sans text-xs font-medium text-ink-soft underline underline-offset-[3px] hover:text-ink"
+  >
+    {children}
+  </button>
+);
+
+/* ── Sending ─────────────────────────────────────────────────────── */
+
+function DeliveryTracking({ d, cf }: { d: DomainRow; cf: CfLinks }): ReactElement {
+  const done = d.live.events_seen === true;
+  return (
+    <Step n="+" state={done ? 'done' : 'later'} title="Delivery tracking" optional={!done}>
+      {done ? (
+        <span>Delivery events are arriving.</span>
+      ) : !d.dns_ready ? (
+        <span>Set this up once {d.name} is onboarded to Email Sending.</span>
+      ) : (
+        <>
+          <span>Without it, email from {d.name} shows "sent" and never delivered or bounced.</span>
+          <Clicks
+            items={[
+              <>
+                <Ui>Queues</Ui> › <Val>{cf.queue ?? '…-events-queue'}</Val> › <Ui>Subscriptions</Ui>{' '}
+                › <Ui>Subscribe to events</Ui>
+              </>,
+              <>
+                <Ui>Name</Ui>: anything, like <Val>postey-{d.name.replace(/\./g, '-')}</Val>
+              </>,
+              <>
+                <Ui>Source</Ui>: <Val>Email Service</Val> · <Ui>Email Service</Ui>:{' '}
+                <Val>{d.name}</Val>
+              </>,
+              <>
+                <Ui>Events</Ui>: select all six › <Ui>Create</Ui>
+              </>,
+            ]}
+          />
+          <ExternalLink href={cf.queues}>Open Queues</ExternalLink>
+          <Alternative label="Or in a terminal">
+            <Command
+              text={`npx wrangler@latest queues subscription create ${cf.queue ?? '<instance>-events-queue'} --source email.sending --zone-id ${d.zone_id ?? '<zone id>'} --domain ${d.name} --events ${EVENTS.join(',')}`}
+            />
+            {!d.zone_id && <span>The zone ID is on the zone's Overview page in Cloudflare.</span>}
+          </Alternative>
+        </>
+      )}
+    </Step>
+  );
+}
+
+function DefaultFrom({ d, onSaved }: { d: DomainRow; onSaved: () => void }): ReactElement {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(d.default_from ?? '');
+  const save = useMutation({
+    mutationFn: () => api.put(`/api/domains/${d.id}`, { default_from: value.trim() || null }),
+    onSuccess: () => {
+      setEditing(false);
+      onSaved();
+    },
+  });
+  if (!editing) {
+    return (
+      <span className="inline-flex items-center gap-2">
+        {d.default_from ?? <span className="text-ink-soft">not set</span>}
+        <LinkButton
+          onClick={() => {
+            setValue(d.default_from ?? '');
+            setEditing(true);
+          }}
+        >
+          {d.default_from ? 'change' : 'set'}
+        </LinkButton>
+      </span>
+    );
+  }
+  return (
+    <form
+      className="flex items-center gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+    >
+      <input
+        id="default-from"
+        autoFocus
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        placeholder={`Acme <hello@${d.name}>`}
+        className="w-56 rounded-lg border border-line bg-card px-2 py-1 font-mono text-[11px] text-ink outline-none focus:border-accent"
+      />
+      <Button type="submit" variant="ghost" disabled={save.isPending}>
+        Save
+      </Button>
+      <LinkButton onClick={() => setEditing(false)}>Cancel</LinkButton>
+      <ErrorNote error={save.error} />
+    </form>
+  );
+}
+
+function SendingCard({
+  d,
+  detail,
+  cf,
+  me,
+  onChange,
+}: {
+  d: DomainRow;
+  detail: SetupDetail;
+  cf: CfLinks;
+  me: string | undefined;
+  onChange: () => void;
+}): ReactElement {
+  const retry = useMutation({
+    mutationFn: () => api.post(`/api/domains/${d.id}/activate`),
+    onSettled: onChange,
+  });
+  const lane = sendingLane(d);
+  const zone = detail.zone?.zone ?? d.zone_name ?? d.name;
+  const label = zone !== d.name ? d.name.slice(0, d.name.length - zone.length - 1) : null;
+  const to = d.verify?.to ?? me ?? 'you';
+
+  if (d.status !== 'pending') {
+    return (
+      <Card
+        title="Sending"
+        lane={<LaneChip lane={lane} />}
+        intro={
+          <Intro>
+            {d.status === 'archived'
+              ? `Archived. Sends from @${d.name} are refused until you unarchive it.`
+              : `Your apps send from any address @${d.name} through the API and MCP.`}
+          </Intro>
+        }
+      >
+        <Facts
+          rows={[
+            ['Sending since', d.onboarded_at ? fmtTime(d.onboarded_at) : '-'],
+            [
+              'Proven by',
+              d.verify?.ok
+                ? `test send to ${d.verify.to} accepted · ${fmtWhen(d.verify.at)}`
+                : 'before proof sends existed',
+            ],
+            ['Default from', <DefaultFrom key="from" d={d} onSaved={onChange} />],
+          ]}
+        />
+        {d.status === 'active' && (
+          <ol className="border-t border-[#efe8dc]">
+            <DeliveryTracking d={d} cf={cf} />
+          </ol>
+        )}
+      </Card>
+    );
+  }
+
+  const found = detail.checks
+    ? [detail.checks.spf, detail.checks.dkim, detail.checks.mx].filter(Boolean).length
+    : null;
+  const dkim = d.dns_ready === true;
+  const isRefused = refused(d);
+  return (
+    <Card
+      title="Sending"
+      lane={<LaneChip lane={lane} />}
+      intro={<Intro>Lets your apps send from any address @{d.name} through the API and MCP.</Intro>}
+    >
+      <ol>
+        <Step
+          n={1}
+          state={dkim ? (isRefused ? 'warn' : 'done') : 'now'}
+          title={`Onboard ${d.name} to Email Sending`}
+        >
+          {!dkim && (
+            <>
+              <Clicks
+                items={[
+                  <>
+                    <Ui>Email Sending</Ui> › <Ui>+ Onboard Domain</Ui>
+                  </>,
+                  <>
+                    <Ui>Zone</Ui>: <Val>{zone}</Val>
+                  </>,
+                  label ? (
+                    <>
+                      <Ui>Subdomain</Ui>: <Val>{label}</Val>
+                    </>
+                  ) : (
+                    <>
+                      Leave <Ui>Subdomain</Ui> blank
+                    </>
+                  ),
+                  <>
+                    <Ui>Continue</Ui>, then <Ui>Verify and activate</Ui>
+                  </>,
+                ]}
+              />
+              <ExternalLink href={cf.sendingOnboard}>Open Email Sending</ExternalLink>
+              <Alternative label="Or in a terminal">
+                <Command text={`npx wrangler@latest email sending enable ${d.name}`} />
+              </Alternative>
+            </>
+          )}
+          {isRefused && (
+            <>
+              <Alert>
+                The records exist, but this instance's Cloudflare account couldn't send from{' '}
+                {d.name}
+                {d.verify?.error ? ` (${d.verify.error})` : ''}. It's most likely onboarded in a
+                different account. Onboard it in this one, then try again.
+              </Alert>
+              <Button variant="ghost" onClick={() => retry.mutate()} disabled={retry.isPending}>
+                {retry.isPending ? 'Sending…' : 'Try again'}
+              </Button>
+              <ErrorNote error={retry.error} />
+            </>
+          )}
+          <Checks>
+            <CheckLine
+              state={dkim ? 'ok' : 'live'}
+              right={dkim ? 'cf-bounce' : found !== null ? `${found} of 3 records` : undefined}
+            >
+              {dkim ? 'DKIM record found' : 'Looking for the DKIM record'}
+            </CheckLine>
+            <CheckLine
+              state={isRefused ? 'bad' : dkim ? 'live' : 'wait'}
+              right={isRefused ? fmtWhen(d.verify?.at) : dkim ? 'now' : undefined}
+            >
+              {isRefused
+                ? `Test email to ${to} refused`
+                : dkim
+                  ? `Sending a test email to ${to}`
+                  : "Then a test email to you proves it's this account"}
+            </CheckLine>
+          </Checks>
+        </Step>
+        <DeliveryTracking d={d} cf={cf} />
+      </ol>
+    </Card>
+  );
+}
+
+/* ── Receiving ───────────────────────────────────────────────────── */
+
+function ReceivingCard({
+  d,
+  detail,
+  cf,
+  onChange,
+}: {
+  d: DomainRow;
+  detail: SetupDetail;
+  cf: CfLinks;
+  onChange: () => void;
+}): ReactElement {
+  const [local, setLocal] = useState(d.setup.local_part ?? 'support');
+  const receive = useMutation({
+    mutationFn: (on: boolean) =>
+      api.put(`/api/domains/${d.id}/setup`, {
+        receive: on,
+        local_part: on && local.trim() ? local.trim().toLowerCase() : null,
+      }),
+    onSettled: onChange,
+  });
+  const probe = useMutation({
+    mutationFn: () => api.post(`/api/inbox/receiving/${d.id}/probe`),
+    onSettled: onChange,
+  });
+
+  const lane = receivingLane(d);
+  const zone = detail.zone?.zone ?? d.zone_name ?? d.name;
+  const sub = zone !== d.name;
+  const label = sub ? d.name.slice(0, d.name.length - zone.length - 1) : d.name;
+  const active = d.status === 'active';
+
+  if (d.probe.status === 'verified') {
+    const address =
+      d.setup.address_id && d.setup.local_part ? `${d.setup.local_part}@${d.name}` : null;
+    return (
+      <Card
+        title="Receiving"
+        lane={<LaneChip lane={lane} />}
+        intro={
+          <Intro>
+            Mail to this domain's inbox addresses lands in Postey. Mail to any other address
+            bounces.
+          </Intro>
+        }
+        foot={
+          <>
+            <span>Add more addresses from the inbox.</span>
+            <Link to="/inbox" className="font-medium text-ink underline underline-offset-[3px]">
+              Open the inbox
+            </Link>
+          </>
+        }
+      >
+        <Facts
+          rows={[
+            ...(address && d.setup.address_id
+              ? ([
+                  [
+                    'Address',
+                    <Link
+                      key="addr"
+                      to="/inbox"
+                      search={{ addr: d.setup.address_id }}
+                      className="underline underline-offset-[3px]"
+                    >
+                      {address}
+                    </Link>,
+                  ],
+                ] as [string, ReactNode][])
+              : []),
+            ['Addresses', String(d.address_count)],
+            ['Proven by', `probe delivered · ${fmtWhen(d.probe.received_at)}`],
+          ]}
+        />
+      </Card>
+    );
+  }
+
+  if (!d.setup.receive || d.status === 'archived') {
+    return (
+      <Card
+        title="Receiving"
+        lane={<LaneChip lane={lane} />}
+        intro={
+          <Intro>
+            Mail to an address @{d.name} lands in Postey's inbox, threaded to what you sent. Apps
+            read it through the API, a webhook or MCP.
+          </Intro>
+        }
+      >
+        {d.status === 'archived' ? (
+          <p className="py-3.5 text-xs text-ink-soft">Unarchive the domain to set up receiving.</p>
+        ) : (
+          <div className="grid gap-2.5 py-3.5">
+            <form
+              className="flex flex-wrap gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                receive.mutate(true);
+              }}
+            >
+              <span className="flex min-w-0 flex-1 items-center rounded-[10px] border border-line bg-card pr-3 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
+                <input
+                  id="receive-local-part"
+                  aria-label="Address"
+                  value={local}
+                  onChange={(e) => setLocal(e.target.value)}
+                  className="min-w-0 flex-1 bg-transparent px-3 py-1.5 font-mono text-[12.5px] text-ink outline-none"
+                />
+                <span className="shrink-0 font-mono text-[11px] text-ink-soft">@{d.name}</span>
+              </span>
+              <Button type="submit" variant="ghost" disabled={receive.isPending}>
+                {receive.isPending ? 'Saving…' : 'Set up receiving'}
+              </Button>
+            </form>
+            <p className="text-[11.5px] leading-normal text-ink-soft">
+              Two steps in Cloudflare:{' '}
+              {sub
+                ? `add ${label} to Email Routing under ${zone}`
+                : `turn on Email Routing for ${d.name}`}
+              , then point the catch-all at Postey.
+              {sub && ` ${zone}'s own mail isn't affected.`}
+            </p>
+            {!sub && (
+              <Caution>
+                Email Routing replaces {d.name}'s MX records. If {d.name} gets mail somewhere else
+                today, that mail moves to Cloudflare. A subdomain like mail.{d.name} avoids this.
+              </Caution>
+            )}
+            <ErrorNote error={receive.error} />
+          </div>
+        )}
+      </Card>
+    );
+  }
+
+  const mx = d.live.routing_mx === true;
+  const missed = probeMissed(d);
+  const address = d.setup.local_part ? `${d.setup.local_part}@${d.name}` : null;
+
+  return (
+    <Card
+      title="Receiving"
+      lane={<LaneChip lane={lane} />}
+      intro={
+        address ? (
+          <p className="break-all font-mono text-[17px] font-bold tracking-tight text-ink">
+            {address}
+            <span className="mt-0.5 block font-sans text-[11.5px] font-normal tracking-normal text-ink-soft">
+              Created once a probe email gets through.
+            </span>
+          </p>
+        ) : (
+          <Intro>Mail to addresses @{d.name} will land in Postey's inbox.</Intro>
+        )
+      }
+      foot={
+        <>
+          <span>
+            {active
+              ? 'Probes go out every few minutes, and when you come back to this tab.'
+              : 'The probe is a real email from the domain, so it waits for sending.'}
+          </span>
+          <LinkButton onClick={() => receive.mutate(false)}>Turn off receiving</LinkButton>
+        </>
+      }
+    >
+      <ol>
+        <Step
+          n={1}
+          state={mx ? 'done' : 'now'}
+          title={
+            sub
+              ? `Add ${label} to Email Routing under ${zone}`
+              : `Turn on Email Routing for ${d.name}`
+          }
+        >
+          {!mx &&
+            (sub ? (
+              <>
+                <Clicks
+                  items={[
+                    <>
+                      <Ui>Email Routing</Ui> › <Val>{zone}</Val> › <Ui>Settings</Ui>
+                    </>,
+                    <>
+                      Under <Ui>Subdomains</Ui>, type <Val>{label}</Val> in the field before{' '}
+                      <Val>.{zone}</Val>
+                    </>,
+                    <Ui key="add">Add</Ui>,
+                  ]}
+                />
+                <Caution>
+                  Don't use Onboard Domain here. Email Routing's onboarding only lists whole zones
+                  and has no subdomain field.
+                </Caution>
+                {detail.zone && !detail.zone.apex_routing && (
+                  <Caution>
+                    {zone} isn't on Email Routing yet, so its Settings has no Subdomains section.
+                    Onboard {zone} first (Email Routing › + Onboard Domain). That moves {zone}'s own
+                    MX records to Cloudflare, so if {zone} gets mail somewhere else today, check
+                    with whoever runs it first.
+                  </Caution>
+                )}
+                <ExternalLink href={cf.zone(d.zone_id, 'settings')}>
+                  Open {d.zone_id ? `${zone} settings` : 'Email Routing'}
+                </ExternalLink>
+              </>
+            ) : (
+              <>
+                <Clicks
+                  items={[
+                    <>
+                      <Ui>Email Routing</Ui> › <Ui>+ Onboard Domain</Ui>
+                    </>,
+                    <>
+                      <Ui>Zone</Ui>: <Val>{d.name}</Val>
+                    </>,
+                    <>
+                      <Ui>Continue</Ui>, then <Ui>Verify and activate</Ui>
+                    </>,
+                  ]}
+                />
+                <Caution>
+                  This replaces {d.name}'s MX records. If {d.name} already receives mail somewhere
+                  else, that mail moves to Cloudflare.
+                </Caution>
+                <ExternalLink href={cf.routingOnboard}>Open Email Routing</ExternalLink>
+                <Alternative label="Or in a terminal">
+                  <Command text={`npx wrangler@latest email routing enable ${d.name}`} />
+                </Alternative>
+              </>
+            ))}
+          <Checks>
+            <CheckLine state={mx ? 'ok' : 'live'} right={mx ? 'found' : undefined}>
+              {mx ? 'MX records point at Cloudflare' : `Looking for MX records on ${d.name}`}
+            </CheckLine>
+          </Checks>
+        </Step>
+
+        <Step
+          n={2}
+          state={missed ? 'warn' : mx ? 'now' : 'later'}
+          title="Point the catch-all at Postey"
+        >
+          {missed && (
+            <Alert>
+              Cloudflare accepts mail for {d.name}, but the probe never reached{' '}
+              <WorkerName name={cf.inbound} />. On {zone}'s Routing rules the catch-all is off, set
+              to Drop or Send to an email, or points at another Worker.
+            </Alert>
+          )}
+          <Clicks
+            items={[
+              <>
+                <Ui>Email Routing</Ui> › <Val>{zone}</Val> › <Ui>Routing rules</Ui>
+              </>,
+              <>
+                <Ui>Catch-all</Ui> row › <Ui>⋯</Ui> › <Ui>Edit</Ui>
+              </>,
+              <>
+                <Ui>Action</Ui>: <Val>Send to a Worker</Val> · <Ui>Destination</Ui>:{' '}
+                <WorkerName name={cf.inbound} /> › <Ui>Save</Ui>
+              </>,
+              <>
+                Check the row's <Ui>Status</Ui> switch reads <Ui>Active</Ui>
+              </>,
+            ]}
+          />
+          {sub && (
+            <Caution>
+              The catch-all covers every address in {zone}, so {zone}'s unmatched mail also comes
+              here and bounces. Explicit rules like hi@{zone} keep working.
+            </Caution>
+          )}
+          <span className="flex flex-wrap gap-2">
+            <ExternalLink href={cf.zone(d.zone_id, 'catch-all')}>
+              Open {d.zone_id ? 'the catch-all rule' : 'Email Routing'}
+            </ExternalLink>
+            {missed && (
+              <Button variant="ghost" onClick={() => probe.mutate()} disabled={probe.isPending}>
+                {probe.isPending ? 'Sending…' : "I've fixed it · send again"}
+              </Button>
+            )}
+          </span>
+          <Alternative label="Already using the catch-all? Add rules per address instead">
+            <Clicks
+              items={[
+                <>
+                  <Ui>Routing rules</Ui> › <Ui>+ Create routing rule</Ui>
+                </>,
+                <>
+                  <Ui>Email pattern</Ui>: <Val>{d.setup.local_part ?? 'support'}</Val> @{' '}
+                  <Val>{d.name}</Val>
+                </>,
+                <>
+                  <Ui>Action</Ui>: <Val>Send to a Worker</Val> · <Ui>Destination</Ui>:{' '}
+                  <WorkerName name={cf.inbound} /> › <Ui>Save</Ui>
+                </>,
+                <>
+                  Repeat for <Val>postey-probe</Val> @ <Val>{d.name}</Val>, the address Postey's
+                  probe goes to
+                </>,
+                <>
+                  <Ui>Settings</Ui> › turn on <Ui>Subaddressing</Ui>. The probe is sent to{' '}
+                  <Val>postey-probe+…</Val>, which needs it to match the rule.
+                </>,
+              ]}
+            />
+            <span>Every inbox address you add later needs its own rule too.</span>
+            <ExternalLink href={cf.zone(d.zone_id, 'new-rule')}>Create a routing rule</ExternalLink>
+          </Alternative>
+          <Checks>
+            <CheckLine
+              state={
+                !active
+                  ? 'wait'
+                  : missed
+                    ? 'bad'
+                    : mx && d.probe.status === 'pending'
+                      ? 'live'
+                      : 'wait'
+              }
+              right={
+                !active
+                  ? 'waits for sending'
+                  : missed
+                    ? `none since ${fmtWhen(d.probe.sent_at)}`
+                    : d.probe.status === 'pending'
+                      ? `sent ${fmtWhen(d.probe.sent_at)}`
+                      : undefined
+              }
+            >
+              Probe email from {d.name} arrives
+            </CheckLine>
+            {address && <CheckLine state="wait">Then {address} is created</CheckLine>}
+          </Checks>
+          <ErrorNote error={probe.error ?? receive.error} />
+        </Step>
+      </ol>
+    </Card>
+  );
+}
+
+/* ── page ──────────────────────────────────────────────────────────── */
+
+function DomainPage(): ReactElement {
+  const { id } = Route.useParams();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const cf = cloudflare(useInstanceConfig());
+  const me = useQuery({
+    queryKey: ['me'],
+    queryFn: () => api.get<{ email: string }>('/api/me'),
+    retry: false,
+  });
+  const detail = useQuery({
+    queryKey: ['domain-setup', id],
+    queryFn: () => api.get<SetupDetail>(`/api/domains/${id}/setup`),
+    refetchInterval: (q) => (q.state.data?.domain.in_setup === false ? false : 5000),
+    refetchIntervalInBackground: true,
+  });
+  const refresh = (): void => {
+    void qc.invalidateQueries({ queryKey: ['domain-setup', id] });
+    void qc.invalidateQueries({ queryKey: ['domains'] });
+    void qc.invalidateQueries({ queryKey: ['inbox-addresses'] });
+  };
+  const probe = useMutation({
+    mutationFn: () => api.post(`/api/inbox/receiving/${id}/probe`),
+    onSettled: refresh,
+  });
+
+  const d = detail.data?.domain;
+
+  // Coming back from the Cloudflare tab with receiving unproven: send a
+  // fresh probe right away instead of waiting for the next scheduled one.
+  const lastReturnProbe = useRef(0);
+  useEffect(() => {
+    const onVisible = (): void => {
+      if (document.visibilityState !== 'visible' || !d) return;
+      const due =
+        d.status === 'active' &&
+        d.setup.receive &&
+        d.probe.status !== 'verified' &&
+        d.live.routing_mx === true &&
+        Date.now() - (d.probe.sent_at ?? 0) > 60_000 &&
+        Date.now() - lastReturnProbe.current > 60_000;
+      if (due && !probe.isPending) {
+        lastReturnProbe.current = Date.now();
+        probe.mutate();
+      } else {
+        void detail.refetch();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [d, probe, detail]);
+
+  const back = (
+    <Link
+      to="/domains"
+      className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-soft transition hover:text-ink"
+    >
+      <ArrowLeft className="h-3.5 w-3.5" /> Domains
+    </Link>
+  );
+
+  if (!d || !detail.data) {
+    return (
+      <div className="mx-auto max-w-5xl space-y-4">
+        {back}
+        <ErrorNote error={detail.error} />
+        {!detail.error && (
+          <div aria-busy className="space-y-3">
+            <Skeleton className="h-6 w-56" />
+            <div className="grid gap-3.5 md:grid-cols-2">
+              <Skeleton className="h-64 w-full rounded-2xl" />
+              <Skeleton className="h-64 w-full rounded-2xl" />
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const zone = detail.data.zone;
+  const zoneName = zone?.zone ?? d.zone_name ?? d.name;
+  const verified = d.probe.status === 'verified';
+  const receiving = d.setup.receive && !verified && d.status !== 'archived';
+  const mine =
+    (d.status === 'pending' && !d.dns_ready ? 1 : 0) +
+    (receiving && d.live.routing_mx !== true ? 1 : 0) +
+    (receiving ? 1 : 0);
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-4">
+      {back}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="break-all font-mono text-[22px] font-semibold tracking-tight text-ink">
+            {d.name}
+          </h1>
+          <p className="mt-1.5 flex flex-wrap gap-x-3.5 gap-y-1 text-xs text-ink-soft">
+            {zone && (
+              <span className={zone.cloudflare_dns ? '' : 'text-bad'}>
+                <b className={zone.cloudflare_dns ? 'text-ok' : 'text-bad'}>
+                  {zone.cloudflare_dns ? '✓' : '!'}
+                </b>{' '}
+                {zone.cloudflare_dns ? 'Cloudflare DNS' : 'not on Cloudflare DNS'}
+              </span>
+            )}
+            <span>{zoneName !== d.name ? `subdomain of ${zoneName}` : 'zone apex'}</span>
+            <span title={fmtTime(d.created_at)}>added {fmtWhen(d.created_at)}</span>
+          </p>
+        </div>
+        <DomainActions
+          d={d}
+          onDone={(_, status) => {
+            if (status === 'deleted') void navigate({ to: '/domains' });
+          }}
+        />
+      </div>
+
+      {zone && !zone.cloudflare_dns ? (
+        <p className="rounded-[12px] bg-bad-soft px-3.5 py-2.5 text-[12.5px] text-[#7a1f16]">
+          {zoneName} isn't on Cloudflare DNS. Email Service only works for domains whose DNS is on
+          Cloudflare, so none of the steps below can complete until the zone moves.
+        </p>
+      ) : mine > 1 ? (
+        <p className="rounded-[12px] bg-warn-soft px-3.5 py-2.5 text-[12.5px] leading-normal text-[#6b4a00]">
+          <b className="text-warn">{mine} steps in Cloudflare, one visit.</b> Do them in any order.
+          Postey checks every few seconds while this page is open, and in the background while the
+          dashboard is.
+        </p>
+      ) : d.in_setup && !refused(d) && !probeMissed(d) ? (
+        <p className="rounded-[12px] bg-paper-deep px-3.5 py-2.5 text-[12.5px] text-ink-soft">
+          Postey checks every few seconds while this page is open, and in the background while the
+          dashboard is. Nothing here needs a button.
+        </p>
+      ) : null}
+
+      <div className="grid items-start gap-3.5 md:grid-cols-2">
+        <SendingCard d={d} detail={detail.data} cf={cf} me={me.data?.email} onChange={refresh} />
+        <ReceivingCard key={d.id} d={d} detail={detail.data} cf={cf} onChange={refresh} />
+      </div>
+    </div>
+  );
+}

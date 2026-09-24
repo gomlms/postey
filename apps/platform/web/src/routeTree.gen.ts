@@ -10,7 +10,6 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as DomainsRouteImport } from './routes/domains'
 import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as KeysRouteImport } from './routes/keys'
 import { Route as LoginRouteImport } from './routes/login'
@@ -19,17 +18,14 @@ import { Route as SendingRouteImport } from './routes/sending'
 import { Route as SuppressionsRouteImport } from './routes/suppressions'
 import { Route as TemplatesRouteImport } from './routes/templates'
 import { Route as WebhooksRouteImport } from './routes/webhooks'
+import { Route as DomainsIndexRouteImport } from './routes/domains.index'
+import { Route as DomainsIdRouteImport } from './routes/domains.$id'
 import { Route as EmailsIndexRouteImport } from './routes/emails.index'
 import { Route as EmailsIdRouteImport } from './routes/emails.$id'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DomainsRoute = DomainsRouteImport.update({
-  id: '/domains',
-  path: '/domains',
   getParentRoute: () => rootRouteImport,
 } as any)
 const InboxRoute = InboxRouteImport.update({
@@ -72,6 +68,16 @@ const WebhooksRoute = WebhooksRouteImport.update({
   path: '/webhooks',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DomainsIndexRoute = DomainsIndexRouteImport.update({
+  id: '/domains/',
+  path: '/domains/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DomainsIdRoute = DomainsIdRouteImport.update({
+  id: '/domains/$id',
+  path: '/domains/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const EmailsIndexRoute = EmailsIndexRouteImport.update({
   id: '/emails/',
   path: '/emails/',
@@ -85,7 +91,6 @@ const EmailsIdRoute = EmailsIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/domains': typeof DomainsRoute
   '/inbox': typeof InboxRoute
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
@@ -94,12 +99,13 @@ export interface FileRoutesByFullPath {
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
+  '/domains/$id': typeof DomainsIdRoute
   '/emails/$id': typeof EmailsIdRoute
+  '/domains/': typeof DomainsIndexRoute
   '/emails/': typeof EmailsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/domains': typeof DomainsRoute
   '/inbox': typeof InboxRoute
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
@@ -108,13 +114,14 @@ export interface FileRoutesByTo {
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
+  '/domains/$id': typeof DomainsIdRoute
   '/emails/$id': typeof EmailsIdRoute
+  '/domains': typeof DomainsIndexRoute
   '/emails': typeof EmailsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/domains': typeof DomainsRoute
   '/inbox': typeof InboxRoute
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
@@ -123,14 +130,15 @@ export interface FileRoutesById {
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
+  '/domains/$id': typeof DomainsIdRoute
   '/emails/$id': typeof EmailsIdRoute
+  '/domains/': typeof DomainsIndexRoute
   '/emails/': typeof EmailsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/domains'
     | '/inbox'
     | '/keys'
     | '/login'
@@ -139,12 +147,13 @@ export interface FileRouteTypes {
     | '/suppressions'
     | '/templates'
     | '/webhooks'
+    | '/domains/$id'
     | '/emails/$id'
+    | '/domains/'
     | '/emails/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
-    | '/domains'
     | '/inbox'
     | '/keys'
     | '/login'
@@ -153,12 +162,13 @@ export interface FileRouteTypes {
     | '/suppressions'
     | '/templates'
     | '/webhooks'
+    | '/domains/$id'
     | '/emails/$id'
+    | '/domains'
     | '/emails'
   id:
     | '__root__'
     | '/'
-    | '/domains'
     | '/inbox'
     | '/keys'
     | '/login'
@@ -167,13 +177,14 @@ export interface FileRouteTypes {
     | '/suppressions'
     | '/templates'
     | '/webhooks'
+    | '/domains/$id'
     | '/emails/$id'
+    | '/domains/'
     | '/emails/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  DomainsRoute: typeof DomainsRoute
   InboxRoute: typeof InboxRoute
   KeysRoute: typeof KeysRoute
   LoginRoute: typeof LoginRoute
@@ -182,7 +193,9 @@ export interface RootRouteChildren {
   SuppressionsRoute: typeof SuppressionsRoute
   TemplatesRoute: typeof TemplatesRoute
   WebhooksRoute: typeof WebhooksRoute
+  DomainsIdRoute: typeof DomainsIdRoute
   EmailsIdRoute: typeof EmailsIdRoute
+  DomainsIndexRoute: typeof DomainsIndexRoute
   EmailsIndexRoute: typeof EmailsIndexRoute
 }
 
@@ -193,13 +206,6 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/domains': {
-      id: '/domains'
-      path: '/domains'
-      fullPath: '/domains'
-      preLoaderRoute: typeof DomainsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/inbox': {
@@ -258,6 +264,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WebhooksRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/domains/': {
+      id: '/domains/'
+      path: '/domains'
+      fullPath: '/domains/'
+      preLoaderRoute: typeof DomainsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/domains/$id': {
+      id: '/domains/$id'
+      path: '/domains/$id'
+      fullPath: '/domains/$id'
+      preLoaderRoute: typeof DomainsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/emails/': {
       id: '/emails/'
       path: '/emails'
@@ -277,7 +297,6 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  DomainsRoute: DomainsRoute,
   InboxRoute: InboxRoute,
   KeysRoute: KeysRoute,
   LoginRoute: LoginRoute,
@@ -286,7 +305,9 @@ const rootRouteChildren: RootRouteChildren = {
   SuppressionsRoute: SuppressionsRoute,
   TemplatesRoute: TemplatesRoute,
   WebhooksRoute: WebhooksRoute,
+  DomainsIdRoute: DomainsIdRoute,
   EmailsIdRoute: EmailsIdRoute,
+  DomainsIndexRoute: DomainsIndexRoute,
   EmailsIndexRoute: EmailsIndexRoute,
 }
 export const routeTree = rootRouteImport

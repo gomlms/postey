@@ -15,7 +15,12 @@
 import { newId } from '@postey/shared';
 import { routingDnsChecks, sendingDnsReady } from './dns';
 import { parseProbe, sendProbe, type ProbeView } from './probe';
-import { parseVerify, VERIFY_RETRY_MS, verifySendingByMail, type VerifyState } from './sending-verify';
+import {
+  parseVerify,
+  VERIFY_RETRY_MS,
+  verifySendingByMail,
+  type VerifyState,
+} from './sending-verify';
 import type { Bindings } from '../types';
 
 export const setupKey = (domainId: string): string => `domain_setup:${domainId}`;
@@ -157,7 +162,11 @@ export async function writeSetup(
 }
 
 /** Creates the requested address, or finds it if it already exists. */
-async function ensureAddress(env: Bindings, domainId: string, localPart: string): Promise<string | null> {
+async function ensureAddress(
+  env: Bindings,
+  domainId: string,
+  localPart: string
+): Promise<string | null> {
   const local = localPart.toLowerCase();
   await env.DB.prepare(
     `INSERT INTO inbox_addresses (id, domain_id, local_part, created_at) VALUES (?, ?, ?, ?)
@@ -216,11 +225,14 @@ export async function advance(
     }
   }
 
-  if (v.status === 'active' && v.setup.receive && v.probe.status !== 'verified') {
+  // MX is checked while sending is still pending too, so the Email Routing
+  // step can be ticked off in the same Cloudflare visit; the probe itself is
+  // a real email from the domain and waits for sending.
+  if (v.status !== 'archived' && v.setup.receive && v.probe.status !== 'verified') {
     const mx = (await routingDnsChecks(v.name)).mx;
     v.live.routing_mx = mx;
     const due = v.probe.status === 'none' || now - (v.probe.sent_at ?? 0) > PROBE_EVERY_MS;
-    if (mx && due && env.EMAIL) {
+    if (v.status === 'active' && mx && due && env.EMAIL) {
       const result = await sendProbe(env, { id: v.id, name: v.name });
       if (result.ok) v.probe = result.probe;
     }

@@ -1131,8 +1131,8 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
       >
         <p className="mt-4 rounded-[10px] bg-warn-soft px-3.5 py-3 text-[12.5px] leading-relaxed text-warn">
           {domains.data.length === 0
-            ? 'No domain yet. Add one on the Domains page, turn on Sending, then Inbox.'
-            : 'Receiving has not been verified on any domain yet. Open a domain from the Domains page and finish its Email Routing steps; Postey sends the probe by itself. Once it lands, addresses can be created here.'}
+            ? 'No domain yet. Add one on the Domains page, then set up Sending and Receiving there.'
+            : 'Receiving has not been verified on any domain yet. Open a domain from the Domains page and finish the steps on its Receiving card; Postey sends the probe by itself. Once it lands, addresses can be created here.'}
         </p>
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>

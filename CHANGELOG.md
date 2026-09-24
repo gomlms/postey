@@ -6,6 +6,16 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Changed
+
+- Each domain has its own page with two cards, Sending and Receiving. Each card lists only the steps you do in Cloudflare, and Postey's automatic checks (DKIM found, test send accepted, MX found, probe delivered) sit under the step they prove. The same page shows setup and, afterwards, how the domain runs. It replaces the setup checklist and the summary dialog.
+- The Domains list has a Sending column and a Receiving column. Each says what that capability is doing or what your next step is, so a domain that already sends no longer looks unfinished while receiving is being set up.
+- Adding a domain asks only for its name. Receiving is turned on and off in one place, the Receiving card, which also explains what it changes. An apex domain gets a warning there that Email Routing replaces its MX records.
+- Every Cloudflare step is a numbered list of the exact buttons and fields, checked against the live dashboard. Email Sending onboarding is Zone plus a separate Subdomain field. Email Routing for a subdomain is under the zone's Settings, Subdomains, and never through Onboard Domain. The catch-all link opens the catch-all rule directly, with a step to check that it is Active.
+- Delivery tracking is set up in the dashboard (Queues, Subscriptions, Subscribe to events, where Email Service lists your sending domains), so no zone ID is needed. The terminal command is still there as an alternative. Until events arrive, the step is marked optional rather than counting as unfinished setup.
+- The Email Routing check runs while sending is still being set up, so both can be done in one Cloudflare visit. The receiving probe still waits for sending, since it is a real email from the domain.
+- The sidebar no longer shows counts for API keys and templates.
+
 ## 0.0.50 - 2026-09-11
 
 ### Added

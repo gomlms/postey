@@ -30,7 +30,7 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   /** Key into the counts payload for the little count badge. */
-  countKey?: 'domains' | 'suppressions' | 'templates' | 'keys' | 'webhooks';
+  countKey?: 'domains' | 'suppressions' | 'webhooks';
 }
 
 /* One sidebar for both capabilities. Domains on top (the home page - the one
@@ -47,7 +47,7 @@ const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = 
     items: [
       { to: '/sending', label: 'Overview', icon: Gauge },
       { to: '/emails', label: 'Emails', icon: Send },
-      { to: '/templates', label: 'Templates', icon: LayoutTemplate, countKey: 'templates' },
+      { to: '/templates', label: 'Templates', icon: LayoutTemplate },
       { to: '/suppressions', label: 'Suppressions', icon: ShieldOff, countKey: 'suppressions' },
     ],
   },
@@ -55,7 +55,7 @@ const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = 
   {
     label: 'Integrations',
     items: [
-      { to: '/keys', label: 'API keys', icon: KeyRound, countKey: 'keys' },
+      { to: '/keys', label: 'API keys', icon: KeyRound },
       { to: '/webhooks', label: 'Webhooks', icon: Webhook, countKey: 'webhooks' },
       { to: '/mcp', label: 'MCP server', icon: Plug },
     ],
@@ -201,7 +201,7 @@ function RootLayout(): ReactElement {
   // mutate the counted objects.
   const counts = useQuery({
     queryKey: ['counts'],
-    queryFn: () => api.get<{ domains: number; suppressions: number; templates: number; keys: number; webhooks: number }>(
+    queryFn: () => api.get<{ domains: number; suppressions: number; webhooks: number }>(
         '/api/counts'
       ),
     staleTime: 60_000,
