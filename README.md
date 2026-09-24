@@ -3,9 +3,9 @@
 **Self-hosted email for apps and agents, installed into your own Cloudflare
 account.**
 
-Postey is two products in one dashboard: **Send** — a Resend-compatible
-transactional email API — and **Inbox** — replies and inbound mail, threaded
-to the sends they answer. A deploy wizard on the marketing site provisions
+Postey gives your apps and agents two things in one dashboard: **Sending** — a
+Resend-compatible transactional email API — and an **Inbox** — replies and
+inbound mail, threaded to the sends they answer. A deploy wizard on the marketing site provisions
 prebuilt Worker bundles, D1 migrations, and the dashboard directly into your
 Cloudflare account, so your email infrastructure runs entirely under your own
 control. Same install model as [Traks](https://github.com/shivamanupadi/traks).
@@ -52,8 +52,9 @@ top:
 - Idempotency — retrying a failed send re-attempts it safely
 - Email log with rendered previews and per-recipient delivery status
 - Templates with test sends
-- Suppression list, auto-fed by bounces, complaints, and unsubscribe mail
-- Signed outbound webhooks for delivery events, with one-click test deliveries
+- Suppression list, auto-fed by hard bounces and complaints
+- Signed outbound webhooks for delivery events, retried through a queue, with
+  one-click test deliveries
 - MCP server for agents
 
 Deliberately **not** built: scheduling, queues, and quota modeling — the
@@ -63,17 +64,20 @@ through.
 
 ### Inbox
 
-One catch-all Email Routing rule per zone (a deliberate, human step — Postey
-never touches your mail routing itself) delivers to the inbound Worker.
-Addresses like `support@` become instant rows in Postey; unknown addresses
-keep bouncing. Replies are parsed (postal-mime), stored (D1 + R2, attachments
+Turning on receiving for a domain creates its first address (`support@`,
+say). Routing mail to Postey is two steps in Cloudflare - Email Routing for
+the domain, and the zone's catch-all (or one rule per address) pointed at
+the inbound Worker - which Postey guides but never performs: your mail
+routing stays yours. Mail to addresses that don't exist in Postey is
+rejected. Replies are parsed (postal-mime), stored (D1 + R2, attachments
 included), threaded to the outbound send they answer via `References`, and
 announced with an `email.reply.received` webhook. The dashboard renders the
 conversation inline — sanitized HTML, `cid:` images resolved, quoted history
 collapsed — and replies as the receiving address through the same send
 pipeline; agents do the same over MCP. Setup is verified honestly: a DNS
-check confirms Email Routing is enabled, and a self-probe (the instance
-emails itself) proves the catch-all really delivers to the worker.
+check confirms Email Routing is enabled, and receiving counts as working only
+once mail for the domain actually reaches the inbound Worker - a test email
+Postey sends to your address, or any real mail.
 
 ## Repository layout
 
@@ -85,9 +89,8 @@ apps/
   platform/    what gets installed into the customer's Cloudflare account
     api        dashboard API — sessions, domains, keys, templates, logs, Inbox
     send       public send API Worker (Resend-compatible REST + MCP server)
-    inbound    Email Routing handler — stores inbound mail, threads replies,
-               auto-suppresses unsubscribes
-    web        dashboard SPA — Send and Inbox behind one product switcher
+    inbound    Email Routing handler — stores inbound mail, threads replies
+    web        dashboard SPA — domains, sending, inbox, keys, webhooks
 packages/
   shared       types + zod schemas for send payloads and webhook events
 installer/     build-release / upload-release / release tooling
@@ -103,13 +106,34 @@ account. Constraints to know:
 - **Workers Paid plan required** — the wizard verifies the subscription
   before proceeding.
 - **Domain onboarding is one manual step** — Email Sending has no public API
-  yet (dashboard-only while in beta). The wizard automates everything else,
-  deep-links the step (`dash.cloudflare.com → Email Service → Onboard
-  Domain`), detects completion by polling the zone's DNS for the locked
-  `cf-bounce` records, and verifies with a free send to a verified address.
-- **Inbox's catch-all rule is likewise manual by design**, guided from the
-  dashboard's Inbox first-run screen — Postey never modifies your mail
-  routing on its own.
+  for it. Each domain's page in the dashboard lists the exact clicks, detects
+  completion from the `cf-bounce` DNS records, and proves the domain belongs
+  to your account with one test email to you before sending turns on.
+- **Receiving is likewise manual by design**, guided from the domain's
+  Receiving card — Postey never modifies your mail routing on its own.
+- **Updates are one click** from postey.app. Database migrations only add to
+  the schema, so an update that stops part-way leaves the running version
+  working; running it again finishes it.
+
+## Security model
+
+- **Your Cloudflare token is never stored.** The deploy wizard uses the token
+  you paste (or the one "Sign in with Cloudflare" issues, which stays in the
+  URL fragment and never reaches postey.app's server storage) for the
+  duration of a deploy, update or destroy, then discards it.
+- **postey.app keeps a small registry** of wizard runs: account ID, instance
+  name, the instance's URLs, the sending domain, the deployed version and
+  step logs, which its maintainer can view. It holds no mail, no API keys and
+  no credentials, and has no access to your instance after a run.
+- **Your instance holds no Cloudflare token.** Anything that would need one
+  (onboarding, routing) is a guided step you do in Cloudflare.
+- **Mail stays in your account** - D1 and R2 in your Cloudflare account,
+  nightly backups to the same bucket.
+- Dashboard: single operator, PBKDF2 password hashes, rate-limited sign-in,
+  same-origin checks on writes. API keys are stored as SHA-256 hashes and
+  shown once.
+
+Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
 ## Development
 
@@ -118,13 +142,15 @@ bun install
 bun run dev          # all apps on :6010-:6014
 bun run build
 bun run type-check
-bun run release:build && bun run release:upload   # publish a release
+bun run postey:release patch   # maintainers: publish a release (needs a clean tree)
 ```
 
 ## Contributing
 
 Issues and pull requests are welcome. Please run `bun run build` and
-`bun run type-check` before opening a PR and keep changes focused.
+`bun run type-check` before opening a PR and keep changes focused. Postey is
+deliberately small: no scheduling, no newsletters or audiences, no webmail
+features - proposals in those directions will likely be declined.
 
 ## License
 
