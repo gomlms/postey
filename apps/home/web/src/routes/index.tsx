@@ -47,7 +47,7 @@ const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'Is anything manual during install?',
-    a: 'Nothing during install. Onboarding a domain to Email Sending is a two-click step in Cloudflare - there is no public API for it yet - that you do when you are ready, from the Sending pill on the Domains page: it deep-links you to the dashboard (Onboard Domain → Done), watches your DNS for the records Cloudflare creates, and activates the domain once they are there.',
+    a: "Nothing during install. Onboarding a domain to Email Sending is a two-click step in Cloudflare - there is no public API for it yet - that you do when you are ready, from the Sending card on your domain's page: it deep-links you to the Cloudflare dashboard (Onboard Domain → Done), watches DNS for the records Cloudflare creates, then proves it with one real email to you and turns sending on by itself.",
   },
   {
     q: 'How many emails can I send per day?',
@@ -60,6 +60,14 @@ const FAQ: { q: string; a: string }[] = [
   {
     q: 'Does any of my data leave my account?',
     a: 'No. Workers, D1, R2, and Queues all live in your Cloudflare account. The only thing Postey the project hosts is the deploy wizard and the release registry that ships you updates.',
+  },
+  {
+    q: "What doesn't Postey do?",
+    a: 'On purpose: no scheduled sends, no marketing campaigns or contact lists, no multi-user teams, and no webmail beyond the inbox for your apps and agents. Not yet: batch sends (one API call per email today). If you need those, Resend or Postmark are good choices.',
+  },
+  {
+    q: 'How do I remove it?',
+    a: 'From the same wizard: it deletes the Workers, D1 database, R2 bucket and queues it created, and nothing else. Your domain, DNS records and Email Sending onboarding stay as they are. Nightly backups live in that R2 bucket, so copy out anything you want to keep first, and remove any Email Routing rule that pointed at the inbound worker.',
   },
   {
     q: 'How do updates work?',
@@ -218,8 +226,8 @@ function Landing(): ReactElement {
             </div>
             <Terminal caption="already on Resend? just change two lines">
               {`curl `}
-              <span className="text-[#ff8fa3]">https://mail.yourdomain.com</span>
-              {`/api/emails \\
+              <span className="text-[#ff8fa3]">https://acme-send.acme.workers.dev</span>
+              {`/emails \\
   -H "Authorization: Bearer `}
               <span className="text-[#ff8fa3]">pk_live_…</span>
               {`" \\
@@ -342,7 +350,7 @@ function Landing(): ReactElement {
                 chapter="04"
                 kicker="Agents"
                 title="Your agents work the mailbox."
-                body="The built-in MCP server hands coding agents the whole loop with one Bearer key: send, read the replies, fetch the attachments, answer as the address that received the mail. Eleven tools, dispatching through the same routes your code uses."
+                body="The built-in MCP server hands coding agents the whole loop with one Bearer key: send, read the replies, fetch the attachments, answer as the address that received the mail. Twelve tools, dispatching through the same routes your code uses."
               />
               <Chips
                 light
@@ -351,7 +359,7 @@ function Landing(): ReactElement {
                   'list_replies',
                   'get_reply_attachment',
                   'reply_to',
-                  '+7 more',
+                  '+8 more',
                 ]}
               />
             </div>
@@ -410,7 +418,7 @@ function Landing(): ReactElement {
                 {
                   n: '01',
                   title: 'Connect Cloudflare',
-                  body: 'Authorize the wizard with a scoped API token. It verifies your Workers Paid plan and picks your zone.',
+                  body: 'Sign in with Cloudflare, or paste a scoped API token. The wizard verifies your Workers Paid plan and picks your zone.',
                 },
                 {
                   n: '02',
@@ -477,13 +485,13 @@ function Landing(): ReactElement {
                 <ul className="mt-4 space-y-2 text-[13.5px] leading-relaxed text-ink-soft">
                   <li>No markup per email</li>
                   <li>No seats, no tiers, no license fee</li>
-                  <li>MIT-licensed software in your account - updates included</li>
+                  <li>The software runs in your account - updates included</li>
                 </ul>
               </div>
             </div>
             <p className="mt-4 text-center text-xs text-ink-soft">
-              For scale: 100,000 emails/mo lands around $39 in Cloudflare usage - Resend charges
-              $40, Postmark ~$100 (published pricing, August 2026).
+              For scale: 100,000 emails a month is $5 + 97 × $0.35 ≈ $39 in Cloudflare usage, with
+              no plan to outgrow and nothing per seat.
             </p>
           </div>
         </section>

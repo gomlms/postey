@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { usePageTitle } from '../site/chrome';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { Check, Loader2 } from 'lucide-react';
 import {
@@ -42,6 +43,7 @@ const inputClass =
   'h-11 w-full rounded-2xl border-none bg-white px-4 text-[13.5px] text-ink shadow-[inset_0_0_0_1px_#d8d1c8] transition-shadow placeholder:text-ink-soft/50 focus:shadow-[inset_0_0_0_1.5px_#dc2626] focus:outline-none';
 
 function DestroyWizard(): ReactElement {
+  usePageTitle('Remove an instance');
   const { instance: sessionId } = Route.useSearch();
   const navigate = useNavigate();
   const connect = useConnect('destroy', sessionId);

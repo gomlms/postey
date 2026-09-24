@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { usePageTitle } from '../site/chrome';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { ArrowRight, Check, Loader2 } from 'lucide-react';
 import {
@@ -96,6 +97,7 @@ function FlightCheck(): ReactElement {
 /* ── wizard ─────────────────────────────────────────────────────── */
 
 function UpdateWizard(): ReactElement {
+  usePageTitle('Update');
   const { instance: sessionId } = Route.useSearch();
   const navigate = useNavigate();
   const connect = useConnect('update', sessionId);

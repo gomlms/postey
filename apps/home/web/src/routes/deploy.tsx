@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { usePageTitle } from '../site/chrome';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { ArrowRight, Check, KeyRound, Loader2, MailCheck, Server, ShieldCheck } from 'lucide-react';
 import {
@@ -50,6 +51,7 @@ const failedMsg = (detail: string): string =>
   `The previous deploy failed: ${detail} Fix what it points at, connect again, and deploy - everything already created is reused.`;
 
 function DeployWizard(): ReactElement {
+  usePageTitle('Deploy');
   const { instance: sessionId } = Route.useSearch();
   const navigate = useNavigate();
   const connect = useConnect('deploy', sessionId);

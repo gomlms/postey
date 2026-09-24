@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { SiteChrome } from '../site/chrome';
+import { SiteChrome, usePageTitle } from '../site/chrome';
 import {
   Bullet,
   formatDate,
@@ -20,6 +20,7 @@ export const Route = createFileRoute('/changelog')({
  * brings" block on /update; this is the shareable, linkable version.
  */
 function ChangelogPage(): ReactElement {
+  usePageTitle('Changelog');
   const entries = useChangelog();
   return (
     <SiteChrome>

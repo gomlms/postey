@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
-import { SiteChrome } from '../site/chrome';
+import { SiteChrome, usePageTitle } from '../site/chrome';
 
 export const Route = createFileRoute('/docs')({
   component: DocsPage,
@@ -71,10 +71,12 @@ const NAV: { id: string; label: string }[] = [
   { id: 'inbox', label: 'Inbox setup' },
   { id: 'mcp', label: 'MCP for agents' },
   { id: 'updates', label: 'Updates' },
+  { id: 'security', label: 'Security' },
   { id: 'backups', label: 'Backups' },
 ];
 
 function DocsPage(): ReactElement {
+  usePageTitle('Docs');
   return (
     <SiteChrome>
       <main className="mx-auto flex max-w-6xl gap-12 px-5 py-16">
@@ -101,8 +103,11 @@ function DocsPage(): ReactElement {
           </h1>
           <P>
             Postey runs in your Cloudflare account, so every URL below is on <strong>your</strong>{' '}
-            domain. This page documents shipped behavior - the API is deliberately small enough to
-            read in one sitting.
+            Workers - the API lives at{' '}
+            <Mono>https://&lt;instance&gt;-send.&lt;subdomain&gt;.workers.dev</Mono> and the
+            dashboard at <Mono>https://&lt;instance&gt;-api.&lt;subdomain&gt;.workers.dev</Mono>.
+            This page documents shipped behavior - the API is deliberately small enough to read in
+            one sitting.
           </P>
 
           <H2 id="quickstart">Quickstart</H2>
@@ -110,10 +115,12 @@ function DocsPage(): ReactElement {
             <a className="font-semibold text-accent-deep underline" href="/deploy">
               Deploy Postey
             </a>{' '}
-            (a Workers Paid plan and a domain on Cloudflare DNS are the prerequisites), create an
-            API key in the dashboard, and send:
+            (a Workers Paid plan and a domain on Cloudflare DNS are the prerequisites). In the
+            dashboard, open your domain under <strong>Domains</strong>: the Sending card walks the
+            one Cloudflare step (Onboard Domain), then turns sending on by itself. Create an API
+            key, and send:
           </P>
-          <Code>{`curl https://<your-send-worker>/api/emails \\
+          <Code>{`curl https://<instance>-send.<subdomain>.workers.dev/api/emails \\
   -H "Authorization: Bearer pk_live_…" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -123,7 +130,7 @@ function DocsPage(): ReactElement {
     "html": "<h1>Thanks!</h1>"
   }'
 
-→ 200 { "data": { "id": "msg_8fk2…" } }`}</Code>
+→ 200 { "id": "msg_8fk2…" }`}</Code>
           <P>
             Resend SDKs work as-is: point the client's base URL at your instance and swap the key.
             The SDK's <Mono>POST /emails</Mono> path is served alongside{' '}
@@ -173,6 +180,23 @@ function DocsPage(): ReactElement {
             the same idempotency key. <Mono>409</Mono> means the idempotency key was reused with a
             different payload.
           </P>
+          <H3>Limits</H3>
+          <FieldTable
+            rows={[
+              [
+                'Recipients',
+                'At most 50 per email, across to, cc and bcc (an Email Service limit).',
+              ],
+              ['Attachments', '4 MiB total, decoded, per email.'],
+              ['Inbound mail', "Up to 25 MiB per message (Email Routing's limit)."],
+              [
+                'Daily volume',
+                'Set by Cloudflare per account and raised with clean sending; hitting it returns 429.',
+              ],
+              ['Scheduling', 'scheduled_at is refused with 422 - emails send immediately.'],
+              ['Batch', 'No batch endpoint yet: one request per email.'],
+            ]}
+          />
           <H3>Reading sends</H3>
           <P>
             <Mono>GET /api/emails</Mono> lists recent sends; <Mono>GET /api/emails/:id</Mono>{' '}
@@ -296,6 +320,17 @@ function verifyPostey(rawBody, signatureHeader) {
             changes only add to the schema, so an update that stops part-way leaves the running
             version working, and running it again finishes it. Nothing in an update, or in normal
             operation, gives Postey the project access to your mail.
+          </P>
+
+          <H2 id="security">Security</H2>
+          <P>
+            The wizard uses your Cloudflare token only for the length of a deploy, update or
+            destroy, and never stores it; your instance holds no Cloudflare token at all. API keys
+            are stored as SHA-256 hashes. The dashboard is single-operator: PBKDF2 password hashes,
+            rate-limited sign-in, same-origin checks on writes, HttpOnly session cookies and "sign
+            out everywhere". Received mail is treated as hostile - sanitized, remote images held
+            back, attachments served with a locked-down CSP. Webhooks are signed with HMAC-SHA256
+            per endpoint.
           </P>
 
           <H2 id="backups">Backups</H2>

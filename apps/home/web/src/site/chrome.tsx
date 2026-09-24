@@ -1,7 +1,21 @@
 /** Marketing-site chrome (floating pill nav + footer) for content pages.
  *  Wizard routes render without this - they use WizardShell instead. */
-import type { ReactElement, ReactNode } from 'react';
-import { Link } from '@tanstack/react-router';
+import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
+import { Link, useLocation } from '@tanstack/react-router';
+import { Menu, X } from 'lucide-react';
+
+/** Sets the tab title for a page and puts the site's back when it leaves. */
+export function usePageTitle(title: string): void {
+  useEffect(() => {
+    const previous = document.title;
+    document.title = `${title} · Postey`;
+    return () => {
+      document.title = previous;
+    };
+  }, [title]);
+}
+
+const NAV_LINK = 'rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink';
 
 function Wordmark(): ReactElement {
   return (
@@ -12,6 +26,10 @@ function Wordmark(): ReactElement {
 }
 
 export function SiteChrome({ children }: { children: ReactNode }): ReactElement {
+  const [menuOpen, setMenuOpen] = useState(false);
+  // A route change (Docs, Changelog) closes the menu
+  const { pathname } = useLocation();
+  useEffect(() => setMenuOpen(false), [pathname]);
   return (
     <>
       {/* Floating pill nav */}
@@ -22,33 +40,64 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
             <Wordmark />
           </Link>
           <nav className="ml-5 hidden items-center gap-1 text-[15px] font-medium text-ink-soft md:flex">
-            <a href="/#send" className="rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink">
+            <a href="/#send" className={NAV_LINK}>
               Sending
             </a>
-            <a href="/#inbox" className="rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink">
+            <a href="/#inbox" className={NAV_LINK}>
               Inbox
             </a>
-            <a href="/#pricing" className="rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink">
+            <a href="/#pricing" className={NAV_LINK}>
               Pricing
             </a>
-            <Link to="/docs" className="rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink">
+            <Link to="/docs" className={NAV_LINK}>
               Docs
             </Link>
-            <Link
-              to="/changelog"
-              className="rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink"
-            >
+            <Link to="/changelog" className={NAV_LINK}>
               Changelog
             </Link>
           </nav>
           <div className="flex-1" />
           <Link
             to="/deploy"
-            className="rounded-full bg-ink px-4.5 py-2 text-sm font-medium text-white transition hover:bg-black"
+            className="whitespace-nowrap rounded-full bg-ink px-4.5 py-2 text-sm font-medium text-white transition hover:bg-black"
           >
-            Deploy to Cloudflare
+            <span className="sm:hidden">Deploy</span>
+            <span className="hidden sm:inline">Deploy to Cloudflare</span>
           </Link>
+          <button
+            type="button"
+            onClick={() => setMenuOpen((o) => !o)}
+            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={menuOpen}
+            aria-controls="mobile-nav"
+            className="flex h-9 w-9 items-center justify-center rounded-full text-ink transition hover:bg-paper md:hidden"
+          >
+            {menuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
         </div>
+        {menuOpen && (
+          <nav
+            id="mobile-nav"
+            className="mx-auto mt-2 grid max-w-4xl gap-0.5 rounded-3xl border border-line bg-white/95 p-2 text-[15px] font-medium text-ink shadow-sm backdrop-blur md:hidden"
+          >
+            {[
+              ['/#send', 'Sending'],
+              ['/#inbox', 'Inbox'],
+              ['/#pricing', 'Pricing'],
+              ['/docs', 'Docs'],
+              ['/changelog', 'Changelog'],
+            ].map(([href, label]) => (
+              <a
+                key={href}
+                href={href}
+                onClick={() => setMenuOpen(false)}
+                className="rounded-2xl px-4 py-2.5 hover:bg-paper"
+              >
+                {label}
+              </a>
+            ))}
+          </nav>
+        )}
       </header>
 
       {children}
@@ -108,6 +157,11 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
                   <Link to="/changelog" className="hover:text-ink">
                     Changelog
                   </Link>
+                </li>
+                <li>
+                  <a href="/docs#security" className="hover:text-ink">
+                    Security
+                  </a>
                 </li>
               </ul>
             </div>
