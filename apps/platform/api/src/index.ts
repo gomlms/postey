@@ -9,11 +9,17 @@ import { validate } from './lib/validate';
 import type { Bindings, Variables } from './types';
 import {
   claim,
+  clearLoginFailures,
   createSession,
+  destroyAllSessions,
   destroySession,
   isClaimed,
+  loginBlockedFor,
+  recordLoginFailure,
   requireAuth,
   sessionUser,
+  sweepAuth,
+  unknownUserHash,
   verifyPassword,
 } from './lib/auth';
 import { resourcesRoute } from './routes/resources';
@@ -50,6 +56,27 @@ app.get('/api/config', (c) =>
   })
 );
 
+/* Session cookies are SameSite=Lax, which stops other sites but not a
+ * sibling subdomain on a custom domain. Writes and the live WebSocket must
+ * come from this origin. (Requests without an Origin header - curl,
+ * scripts - carry no browser cookie trick to defend against.) Local dev is
+ * exempt: Vite's proxy rewrites Host but not Origin. */
+app.use('/api/*', async (c, next) => {
+  const writes = !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method);
+  const upgrade = c.req.header('Upgrade')?.toLowerCase() === 'websocket';
+  const origin = c.req.header('Origin');
+  if ((writes || upgrade) && origin && c.env.ENVIRONMENT !== 'development') {
+    let sameHost = false;
+    try {
+      sameHost = new URL(origin).host === new URL(c.req.url).host;
+    } catch {
+      sameHost = false;
+    }
+    if (!sameHost) return c.json({ error: 'Cross-origin request refused' }, 403);
+  }
+  await next();
+});
+
 /* ── auth ────────────────────────────────────────────────────────── */
 
 app.post(
@@ -73,14 +100,29 @@ app.post(
   '/api/auth/login',
   validate('json', z.object({ email: z.string().email(), password: z.string().max(256) })),
   async (c) => {
-    const { email, password } = c.req.valid('json');
+    const { email: rawEmail, password } = c.req.valid('json');
+    const email = rawEmail.toLowerCase();
+    const ip = c.req.header('cf-connecting-ip') ?? 'unknown';
+    const wait = await loginBlockedFor(c.env, ip, email);
+    if (wait > 0) {
+      return c.json(
+        {
+          error: `Too many sign-in attempts. Try again in ${wait} minute${wait === 1 ? '' : 's'}.`,
+        },
+        429
+      );
+    }
     const user = await c.env.DB.prepare('SELECT id, password_hash FROM users WHERE email = ?')
-      .bind(email.toLowerCase())
+      .bind(email)
       .first<{ id: string; password_hash: string }>();
-    // Same error either way - never reveal which half was wrong.
-    if (!user || !(await verifyPassword(password, user.password_hash))) {
+    // Same error, and the same PBKDF2 cost, either way - never reveal which
+    // half was wrong or whether the email exists.
+    const ok = await verifyPassword(password, user?.password_hash ?? (await unknownUserHash()));
+    if (!user || !ok) {
+      await recordLoginFailure(c.env, ip, email);
       return c.json({ error: 'Invalid email or password' }, 401);
     }
+    await clearLoginFailures(c.env, email);
     await createSession(c, user.id);
     return c.json({ data: { ok: true } });
   }
@@ -88,6 +130,13 @@ app.post(
 
 app.post('/api/auth/logout', async (c) => {
   await destroySession(c);
+  return c.json({ data: { ok: true } });
+});
+
+app.post('/api/auth/logout-all', async (c) => {
+  const user = await sessionUser(c);
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+  await destroyAllSessions(c, user.id);
   return c.json({ data: { ok: true } });
 });
 
@@ -143,5 +192,6 @@ export default {
         .then((s) => console.log(`backup ${s.date}: ${JSON.stringify(s.rows)}`))
         .catch((err) => console.error('backup failed:', err))
     );
+    ctx.waitUntil(sweepAuth(env).catch((err) => console.error('auth sweep failed:', err)));
   },
 };

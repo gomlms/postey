@@ -75,6 +75,20 @@ function walk(dir, base = '') {
   return out;
 }
 
+/* Bump when a release needs something new from the deploy engine (a
+ * binding, a Durable Object migration, a trigger) - and bump ENGINE_VERSION
+ * in apps/home/api/src/deploy/engine.ts to match in the same change. An
+ * older engine then refuses this release instead of deploying workers
+ * that are missing what they need. 2 = WEBHOOKS queue producer binding. */
+const RELEASE_ENGINE = 2;
+
+console.log('==> Typechecking');
+// wrangler's dry-run bundling below does not typecheck; this gate does.
+for (const pkg of ['packages/shared', 'apps/platform/api', 'apps/platform/send', 'apps/platform/inbound', 'apps/platform/web']) {
+  run('bunx', ['tsc', '--noEmit', '-p', '.'], path.join(ROOT, pkg));
+  console.log(`  ${pkg} ok`);
+}
+
 console.log('==> Cleaning');
 rmSync(DIST, { recursive: true, force: true });
 mkdirSync(DIST, { recursive: true });
@@ -122,7 +136,11 @@ for (const f of migrations) {
 
 writeFileSync(
   path.join(DIST, 'manifest.json'),
-  JSON.stringify({ version: VERSION, uploadedAt: new Date().toISOString(), assets, migrations }, null, 2)
+  JSON.stringify(
+    { version: VERSION, engine: RELEASE_ENGINE, uploadedAt: new Date().toISOString(), assets, migrations },
+    null,
+    2
+  )
 );
 
 console.log(`\n✓ Release v${VERSION} built at installer/dist - upload with:`);

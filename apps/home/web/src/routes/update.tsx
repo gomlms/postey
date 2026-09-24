@@ -12,8 +12,10 @@ import {
   PrimaryButton,
   PROVISION_PLAN,
   readSse,
+  runIsFresh,
   SplitShell,
   useConnect,
+  useRunPoller,
   WizardRail,
   WizardShell,
   wizardApi,
@@ -109,6 +111,22 @@ function UpdateWizard(): ReactElement {
   const [elapsed, setElapsed] = useState(0);
   const startedRef = useRef(false);
 
+  // When the stream is gone (refresh, dropped connection, a run started in
+  // another tab), follow the run through the registry until it ends.
+  const poller = useRunPoller(sessionId, (s, stop) => {
+    setSteps(s.steps ?? []);
+    if (s.running === 'deploy' || (s.status === 'deploying' && runIsFresh(s))) return;
+    stop();
+    if (s.status === 'deploying') {
+      setError('The update stopped before finishing. Run it again - every step is safe to repeat.');
+    } else if (s.error) {
+      setError(s.error);
+    } else if (s.apiUrl) {
+      setResult({ apiUrl: s.apiUrl });
+      setPhase('done');
+    }
+  });
+
   useEffect(() => {
     // Cache-busted: the endpoint is edge-cached five minutes for instance
     // banners, but the wizard must offer the release that is live right now.
@@ -145,6 +163,13 @@ function UpdateWizard(): ReactElement {
           return;
         }
         setState(s);
+        if (s.running === 'deploy' || (s.status === 'deploying' && runIsFresh(s))) {
+          // An update is running right now (this tab refreshed mid-run).
+          setSteps(s.steps ?? []);
+          setPhase('updating');
+          poller.start();
+          return;
+        }
         setPhase('connect');
       } catch (err) {
         setError(err instanceof Error ? err.message : 'failed to load session');
@@ -183,17 +208,26 @@ function UpdateWizard(): ReactElement {
           sendingDomain: state.sendingDomain,
         }),
       });
+      if (res.status === 409) {
+        // Already running (another tab, or a retry): say so and watch it.
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        if (body?.error) setError(body.error);
+        poller.start();
+        return;
+      }
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(body?.error ?? `update failed (${res.status})`);
       }
-      await readSse(res, (payload) => {
+      const terminal = await readSse(res, (payload) => {
         if (payload.type === 'step') setSteps((prev) => [...prev, payload as unknown as StepEvent]);
         else if (payload.type === 'done') {
           setResult(payload as unknown as { apiUrl: string; claimCode?: string });
           setPhase('done');
         } else if (payload.type === 'error') setError(String(payload.message));
       });
+      // Stream ended without done/error: the run may still be going.
+      if (!terminal) poller.start();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'update failed');
     } finally {

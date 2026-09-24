@@ -13,6 +13,7 @@ import {
   readSse,
   SplitShell,
   useConnect,
+  useRunPoller,
   WizardRail,
   WizardShell,
   wizardApi,
@@ -55,13 +56,25 @@ function DestroyWizard(): ReactElement {
   const [retained, setRetained] = useState<{ bucket: string; reason: string } | null>(null);
   const startedRef = useRef(false);
 
+  // When the stream is gone, follow the teardown through the registry.
+  const poller = useRunPoller(sessionId, (s, stop) => {
+    setSteps(s.steps ?? []);
+    if (s.running === 'destroy') return;
+    stop();
+    if (s.status === 'destroyed') setPhase('done');
+    else
+      setError(
+        s.error ?? "The teardown stopped before finishing. Run it again - it's safe to repeat."
+      );
+  });
+
   useEffect(() => {
     if (connect.oauthError) setError(connect.oauthError);
   }, [connect.oauthError]);
 
   useEffect(() => {
     if (phase !== 'connect' || connect.tokenStatus !== 'ok') return;
-    const owning = connect.installs.find(i => i.instance_name === state?.instanceName);
+    const owning = connect.installs.find((i) => i.instance_name === state?.instanceName);
     if (owning) connect.setAccountId(owning.account_id);
     setPhase('confirm');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -82,6 +95,13 @@ function DestroyWizard(): ReactElement {
           return;
         }
         setState(s);
+        if (s.running === 'destroy') {
+          // A teardown is running right now (this tab refreshed mid-run).
+          setSteps(s.steps ?? []);
+          setPhase('destroying');
+          poller.start();
+          return;
+        }
         setPhase(s.status === 'destroyed' ? 'done' : 'connect');
       } catch (err) {
         setError(err instanceof Error ? err.message : 'failed to load session');
@@ -94,7 +114,10 @@ function DestroyWizard(): ReactElement {
   useEffect(() => {
     if (phase !== 'destroying') return;
     const startedAt = Date.now() - elapsed * 1000;
-    const t = window.setInterval(() => setElapsed(Math.round((Date.now() - startedAt) / 1000)), 1000);
+    const t = window.setInterval(
+      () => setElapsed(Math.round((Date.now() - startedAt) / 1000)),
+      1000
+    );
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -117,12 +140,16 @@ function DestroyWizard(): ReactElement {
           confirmName,
         }),
       });
+      if (res.status === 409) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error ?? 'This instance is busy - try again in a moment.');
+      }
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(body?.error ?? `destroy failed (${res.status})`);
       }
-      await readSse(res, payload => {
-        if (payload.type === 'step') setSteps(prev => [...prev, payload as unknown as StepEvent]);
+      const terminal = await readSse(res, (payload) => {
+        if (payload.type === 'step') setSteps((prev) => [...prev, payload as unknown as StepEvent]);
         else if (payload.type === 'done') {
           if (payload.retainedBucket) {
             setRetained({
@@ -133,6 +160,8 @@ function DestroyWizard(): ReactElement {
           setPhase('done');
         } else if (payload.type === 'error') setError(String(payload.message));
       });
+      // Stream ended without done/error: follow the teardown until it ends.
+      if (!terminal) poller.start();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'destroy failed');
     } finally {
@@ -208,8 +237,8 @@ function DestroyWizard(): ReactElement {
               Destroy &ldquo;{name}&rdquo;
             </h2>
             <p className="mb-5 mt-1 text-[13px] leading-relaxed text-ink-soft">
-              Connect the account that owns this instance. You'll confirm on the next screen
-              before anything is touched.
+              Connect the account that owns this instance. You'll confirm on the next screen before
+              anything is touched.
             </p>
             {error && <ErrorBox>{error}</ErrorBox>}
             <ConnectSection connect={connect} />
@@ -251,13 +280,16 @@ function DestroyWizard(): ReactElement {
             </div>
           </div>
           <div className="mt-5">
-            <label htmlFor="confirm-name" className="mb-1.5 block text-[12.5px] font-semibold text-ink">
+            <label
+              htmlFor="confirm-name"
+              className="mb-1.5 block text-[12.5px] font-semibold text-ink"
+            >
               Type <code className="font-mono">{name}</code> to confirm
             </label>
             <input
               id="confirm-name"
               value={confirmName}
-              onChange={e => setConfirmName(e.target.value)}
+              onChange={(e) => setConfirmName(e.target.value)}
               placeholder={name}
               autoComplete="off"
               className={inputClass}

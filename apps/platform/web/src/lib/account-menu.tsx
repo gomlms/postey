@@ -77,8 +77,8 @@ export function AccountMenu({ email }: { email: string | undefined }): ReactElem
     }
   };
 
-  const signOut = async (): Promise<void> => {
-    await api.post('/api/auth/logout');
+  const signOut = async (everywhere = false): Promise<void> => {
+    await api.post(everywhere ? '/api/auth/logout-all' : '/api/auth/logout');
     queryClient.clear();
     window.location.href = '/login';
   };
@@ -174,6 +174,16 @@ export function AccountMenu({ email }: { email: string | undefined }): ReactElem
           >
             <LogOut className="h-[15px] w-[15px] shrink-0" />
             Sign out
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={`${item} text-ink-soft hover:bg-paper hover:text-ink`}
+            onClick={() => void signOut(true)}
+            title="Ends every session, on every device - use it if a device was lost or shared"
+          >
+            <LogOut className="h-[15px] w-[15px] shrink-0 opacity-0" aria-hidden />
+            Sign out everywhere
           </button>
         </div>
       )}

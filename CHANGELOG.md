@@ -57,6 +57,10 @@ ships separately and is not listed here.
 - Live inbox updates stop retrying after a few failed connections instead of trying every 30 seconds forever.
 - Turning receiving off no longer gets stuck on "Working…" when counting the domain's mail fails. It asks you to type the domain name instead.
 - Smaller fixes: confirmations for Archive and Unarchive no longer show a trash icon. The Sending overview's "Last 14 days" label, which looked like a button but wasn't one, is gone. "Sent today" says it counts the UTC day.
+- Sign-in is rate limited. After 10 wrong passwords for an email, or 20 from one IP address, within 15 minutes, sign-in answers "Too many sign-in attempts" without checking the password. A sign-in to an email that doesn't exist now takes as long as a wrong password, so response times don't reveal which emails exist.
+- The dashboard API refuses write requests, and the live-inbox connection, from another site's pages, including a sibling subdomain of a custom domain.
+- The account menu has "Sign out everywhere", which ends every session on every device. Expired sessions are removed nightly.
+- Compose and reply attachments are size-checked before they're decoded, so an oversized upload is refused without using up the worker's memory.
 
 ## 0.0.51 - 2026-09-24
 

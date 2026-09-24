@@ -587,15 +587,23 @@ app.get('/inbox/messages/:id/attachments/:idx', async (c) => {
 
 /* ── outgoing attachments (compose + reply) ──────────────────────── */
 
+/* 4 MiB decoded is ~5.6 MB of base64. Checked on the string, before any
+ * decoding, so an oversized body is refused without being held in memory
+ * twice. */
+const MAX_BASE64 = Math.ceil((4 * 1024 * 1024) / 3) * 4;
 const attachmentsInput = z
   .array(
     z.object({
       filename: z.string().min(1).max(255),
-      content: z.string().min(1), // base64
+      content: z.string().min(1).max(MAX_BASE64, 'attachments exceed the 4 MiB total limit'),
       content_type: z.string().max(255).optional(),
     })
   )
   .max(10)
+  .refine(
+    (files) => files.reduce((sum, f) => sum + f.content.length, 0) <= MAX_BASE64,
+    'Attachments exceed the 4 MiB total limit'
+  )
   .optional();
 
 interface DecodedFile {

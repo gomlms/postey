@@ -232,9 +232,16 @@ function DeployWizard(): ReactElement {
         }),
       });
       if (res.status === 409) {
-        // A run for this instance is already going (e.g. another tab) - watch it.
-        startPolling();
-        return;
+        // Our own session's run is already going (another tab of this
+        // wizard): watch it. Anything else - another session deploying or
+        // destroying the same instance - is explained, not watched.
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        const own = await wizardApi<ResumeState>(`/instance/${sessionId}`).catch(() => null);
+        if (own && own.status === 'deploying' && runIsFresh(own)) {
+          startPolling();
+          return;
+        }
+        throw new Error(body?.error ?? 'This instance is busy - try again in a moment.');
       }
       if (!res.ok || !res.body) {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -543,6 +550,20 @@ function DeployWizard(): ReactElement {
           </SplitShell>
           <div className="mx-auto w-full max-w-[900px] rounded-[20px] border border-line-soft bg-white p-7 shadow-[0_12px_40px_-16px_rgba(30,25,18,0.18)]">
             <CardTitle title="Next steps" />
+            {!result.claimCode && (
+              <p className="mb-4 rounded-[12px] bg-[#f7ecd4] px-4 py-3 text-[12.5px] leading-relaxed text-[#6b4a00]">
+                This page reconnected after the deploy finished, so it never received the one-time
+                claim code - it's only ever sent to the tab that ran the deploy. If you haven't
+                created the operator account yet,{' '}
+                <a
+                  className="font-semibold underline"
+                  href={`/update?instance=${encodeURIComponent(sessionId ?? '')}`}
+                >
+                  run the update for this instance
+                </a>{' '}
+                - it finishes with a new claim link.
+              </p>
+            )}
             <ol className="list-decimal space-y-2 pl-5 text-[13px] leading-relaxed text-ink-soft">
               <li>
                 Open the dashboard{result.claimCode ? ' via the claim link above' : ''} and create

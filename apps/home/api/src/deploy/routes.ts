@@ -11,6 +11,7 @@ import { randomHex } from '@postey/shared';
 import {
   destroyInstance,
   emptyBucket,
+  ENGINE_VERSION,
   listAccounts,
   listZones,
   provisionInstance,
@@ -201,9 +202,69 @@ async function limited(
 
 /* ── release artifacts ───────────────────────────────────────────── */
 
+/** The published release can't be deployed right now (missing, or needs a
+ *  newer engine). Answered as 503 before any lock is taken. */
+class ReleaseUnavailable extends Error {}
+
+/* ── one run per instance ────────────────────────────────────────────
+ * Registry rows are per wizard session, so a lock on the row doesn't stop
+ * an update tab and a deploy tab (two sessions, same instance) from
+ * provisioning the same instance at once - or a destroy from running under
+ * a deploy. This lock is per account + instance name. The table is created
+ * on first use, so no postey.app database migration has to be remembered. */
+const lockKey = (accountId: string, instance: string): string => `${accountId}:${instance}`;
+
+async function takeInstanceLock(
+  db: D1Database,
+  key: string,
+  holder: string,
+  kind: 'deploy' | 'destroy'
+): Promise<boolean> {
+  const now = Date.now();
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS deploy_locks (
+         key TEXT PRIMARY KEY, holder TEXT NOT NULL, kind TEXT NOT NULL, updated_at INTEGER NOT NULL)`
+    )
+    .run();
+  const res = await db
+    .prepare(
+      `INSERT INTO deploy_locks (key, holder, kind, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET holder = excluded.holder, kind = excluded.kind,
+         updated_at = excluded.updated_at
+       WHERE deploy_locks.updated_at < ? OR deploy_locks.holder = excluded.holder`
+    )
+    .bind(key, holder, kind, now, now - RUN_STALE_MS)
+    .run();
+  return Boolean(res.meta.changes);
+}
+
+const touchInstanceLock = (db: D1Database, key: string, holder: string): Promise<unknown> =>
+  db
+    .prepare('UPDATE deploy_locks SET updated_at = ? WHERE key = ? AND holder = ?')
+    .bind(Date.now(), key, holder)
+    .run()
+    .catch(() => undefined);
+
+const releaseInstanceLock = (db: D1Database, key: string, holder: string): Promise<unknown> =>
+  db
+    .prepare('DELETE FROM deploy_locks WHERE key = ? AND holder = ?')
+    .bind(key, holder)
+    .run()
+    .catch(() => undefined);
+
+async function lockHolderKind(db: D1Database, key: string): Promise<string | null> {
+  const row = await db
+    .prepare('SELECT kind FROM deploy_locks WHERE key = ? AND updated_at >= ?')
+    .bind(key, Date.now() - RUN_STALE_MS)
+    .first<{ kind: string }>()
+    .catch(() => null);
+  return row?.kind ?? null;
+}
+
 async function loadArtifacts(releases: R2Bucket): Promise<DeployArtifacts> {
   const manifestObj = await releases.get('current/manifest.json');
-  if (!manifestObj) throw new Error('release artifacts missing. Run installer/upload-release');
+  if (!manifestObj) throw new ReleaseUnavailable('No release is published yet.');
   const manifest = (await manifestObj.json()) as {
     version?: string;
     assets: { path: string; hash: string; size: number; contentType: string | null }[];
@@ -211,7 +272,15 @@ async function loadArtifacts(releases: R2Bucket): Promise<DeployArtifacts> {
     /** releases/v<version>/ - write-once files of this release. Older
      *  uploads have none and keep everything under current/. */
     prefix?: string;
+    /** Deploy-engine version the release needs (see ENGINE_VERSION). */
+    engine?: number;
   };
+  if ((manifest.engine ?? 1) > ENGINE_VERSION) {
+    throw new ReleaseUnavailable(
+      `Release v${manifest.version} needs a newer postey.app deploy engine (${manifest.engine}, this one is ${ENGINE_VERSION}). ` +
+        'postey.app is being updated - try again in a few minutes.'
+    );
+  }
   const base = manifest.prefix ?? 'current/';
   const bytes = async (key: string): Promise<Uint8Array> => {
     const obj = await releases.get(key);
@@ -255,7 +324,11 @@ function sseStream(
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
         } catch {
-          clientGone = true; // keep provisioning; wizard reattaches by polling
+          // Keep going; the wizard reattaches by polling. After the client
+          // disconnects the run only has waitUntil's budget (~30 s) left, so
+          // a long run may still be cut off - the page says so when polling
+          // finds the run gone stale.
+          clientGone = true;
         }
       };
       const ping = (): void => {
@@ -355,9 +428,16 @@ export const deployRoute = app
       ...st,
       detail: st.detail ? st.detail.slice(0, 300) : st.detail,
     }));
+    // A deploy or destroy holding this instance's lock right now, so a tab
+    // whose stream dropped can keep watching instead of guessing.
+    const running =
+      row.account_id && row.instance_name
+        ? await lockHolderKind(c.env.DB, lockKey(row.account_id, row.instance_name))
+        : null;
     return c.json({
       data: {
         status: row.status,
+        running,
         instanceName: row.instance_name,
         apiUrl: row.api_url,
         sendUrl: row.send_url,
@@ -467,6 +547,29 @@ export const deployRoute = app
     const denied = await authorizeRow(row, apiToken, accountId, instanceName);
     if (denied) return c.json({ error: denied }, 403);
 
+    // Before any lock: a missing or too-new release must not leave one held.
+    let artifacts: DeployArtifacts;
+    try {
+      artifacts = await loadArtifacts(c.env.RELEASES);
+    } catch (err) {
+      if (err instanceof ReleaseUnavailable) return c.json({ error: err.message }, 503);
+      throw err;
+    }
+
+    const key = lockKey(accountId, instanceName);
+    if (!(await takeInstanceLock(c.env.DB, key, id, 'deploy'))) {
+      const kind = await lockHolderKind(c.env.DB, key);
+      return c.json(
+        {
+          error:
+            kind === 'destroy'
+              ? `${instanceName} is being destroyed right now.`
+              : `${instanceName} is already being deployed or updated from another tab or session.`,
+        },
+        409
+      );
+    }
+
     // Take the run atomically: two tabs racing past the read must not both start.
     const taken = await c.env.DB.prepare(
       `UPDATE deploy_instances SET status = 'deploying', updated_at = ?
@@ -474,9 +577,11 @@ export const deployRoute = app
     )
       .bind(Date.now(), id, staleCutoff)
       .run();
-    if (!taken.meta.changes) return c.json({ error: 'Deploy already running' }, 409);
+    if (!taken.meta.changes) {
+      await releaseInstanceLock(c.env.DB, key, id);
+      return c.json({ error: 'Deploy already running' }, 409);
+    }
 
-    const artifacts = await loadArtifacts(c.env.RELEASES);
     const db = c.env.DB;
     const steps: StepEvent[] = [];
 
@@ -495,6 +600,7 @@ export const deployRoute = app
 
       const heartbeat = setInterval(() => {
         ping();
+        void touchInstanceLock(db, key, id);
         db.prepare(
           "UPDATE deploy_instances SET updated_at = ? WHERE id = ? AND status = 'deploying'"
         )
@@ -538,6 +644,7 @@ export const deployRoute = app
         send({ type: 'error', message });
       } finally {
         clearInterval(heartbeat);
+        await releaseInstanceLock(db, key, id);
       }
     });
   })
@@ -565,9 +672,24 @@ export const deployRoute = app
       const denied = await authorizeRow(row, apiToken, accountId, instanceName);
       if (denied) return c.json({ error: denied }, 403);
 
+      const key = lockKey(accountId, instanceName);
+      if (!(await takeInstanceLock(c.env.DB, key, id, 'destroy'))) {
+        return c.json(
+          {
+            error: `${instanceName} is being deployed or updated right now - wait for that to finish.`,
+          },
+          409
+        );
+      }
+
       const db = c.env.DB;
       const steps: StepEvent[] = [];
-      return sseStream(c, async (send) => {
+      return sseStream(c, async (send, ping) => {
+        const heartbeat = setInterval(() => {
+          ping();
+          void touchInstanceLock(db, key, id);
+        }, HEARTBEAT_MS);
+        await updateRow(db, id, { error: null }).catch(() => undefined);
         try {
           const outcome = await destroyInstance({
             apiToken,
@@ -604,6 +726,9 @@ export const deployRoute = app
             () => undefined
           );
           send({ type: 'error', message });
+        } finally {
+          clearInterval(heartbeat);
+          await releaseInstanceLock(db, key, id);
         }
       });
     }

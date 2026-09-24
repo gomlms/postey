@@ -5,7 +5,7 @@
  * list), the wizard session/connect logic, and the SSE plumbing they share.
  * Same architecture as Traks' wizards, in Postey's cream + coral theme.
  */
-import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { ArrowLeft, Check, ExternalLink, Loader2, XCircle } from 'lucide-react';
 
 /* ── pre-filled Cloudflare token URL ────────────────────────────── */
@@ -51,6 +51,8 @@ export interface StepEvent {
 
 export interface ResumeState {
   status: 'new' | 'deploying' | 'ready' | 'failed' | 'destroyed';
+  /** A deploy or destroy running on this instance right now. */
+  running?: 'deploy' | 'destroy' | null;
   instanceName: string | null;
   apiUrl: string | null;
   sendUrl: string | null;
@@ -80,6 +82,35 @@ export const RUN_STALE_MS = 3 * 60_000;
 export const runIsFresh = (state: ResumeState): boolean =>
   Date.now() - state.updatedAt < RUN_STALE_MS;
 
+/**
+ * Watches a run through the registry when its stream is gone (refresh,
+ * proxy timeout, another tab owns it). Calls `onState` every 3 s with the
+ * row; stop it from there once the run is over.
+ */
+export function useRunPoller(
+  sessionId: string | undefined,
+  onState: (state: ResumeState, stop: () => void) => void
+): { start: () => void; stop: () => void } {
+  const timer = useRef<number | undefined>(undefined);
+  const handler = useRef(onState);
+  handler.current = onState;
+  const stop = (): void => {
+    window.clearInterval(timer.current);
+    timer.current = undefined;
+  };
+  useEffect(() => stop, []);
+  const start = (): void => {
+    stop();
+    if (!sessionId) return;
+    timer.current = window.setInterval(() => {
+      void wizardApi<ResumeState>(`/instance/${sessionId}`)
+        .then((state) => handler.current(state, stop))
+        .catch(() => undefined);
+    }, 3000);
+  };
+  return { start, stop };
+}
+
 /** The provision plan, in engine order. Shown up-front so users see the whole
  *  runway, not a log that grows line by line. Labels match the engine's so
  *  live events merge onto their planned rows. */
@@ -87,6 +118,7 @@ export const PROVISION_PLAN: { stepId: string; label: string }[] = [
   { stepId: 'preflight', label: 'Check account readiness' },
   { stepId: 'd1', label: 'Create D1 database' },
   { stepId: 'db-migrations', label: 'Apply database migrations' },
+  { stepId: 'seed-domain', label: 'Register the sending domain' },
   { stepId: 'bucket', label: 'Create R2 bodies bucket' },
   { stepId: 'events-queue', label: 'Create delivery-events queue' },
   { stepId: 'send-worker', label: 'Deploy send worker' },

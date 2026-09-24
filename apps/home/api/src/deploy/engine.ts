@@ -23,6 +23,12 @@ export interface StepEvent {
   detail?: string;
 }
 
+/** What this engine can deploy. A release declares the engine it needs
+ *  (`engine` in its manifest, set by installer/build-release.mjs); a newer
+ *  one is refused rather than deployed without the bindings or steps it
+ *  expects. Bump both together. 2 = WEBHOOKS queue producer binding. */
+export const ENGINE_VERSION = 2;
+
 export interface DeployArtifacts {
   apiWorker: () => Promise<Uint8Array>;
   sendWorker: () => Promise<Uint8Array>;
@@ -499,7 +505,9 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
 
   const d1Id = await ensureD1(ctx, cf, N.d1);
   await applyMigrations(ctx, cf, d1Id);
-  await seedSendingDomain(ctx, cf, d1Id);
+  await step(ctx, 'seed-domain', 'Register the sending domain', () =>
+    seedSendingDomain(ctx, cf, d1Id)
+  );
   await ensureBucket(ctx, cf, N.bucket);
   const eventsQueueId = await ensureQueue(
     ctx,

@@ -50,6 +50,22 @@ function run(cmd, args) {
   }
 }
 
+// What ships must be what's committed: the release commit only adds
+// package.json and CHANGELOG.md, so any other uncommitted change would be
+// in the uploaded bundles but not in the tag.
+{
+  const status = spawnSync('git', ['status', '--porcelain'], { cwd: ROOT, encoding: 'utf8' });
+  const dirty = status.stdout
+    .split('\n')
+    .filter(Boolean)
+    .filter((l) => !/ (package\.json|CHANGELOG\.md)$/.test(l));
+  if (status.status !== 0 || dirty.length) {
+    console.error('✗ Uncommitted changes - commit or stash them before releasing:');
+    for (const l of dirty) console.error(`  ${l}`);
+    process.exit(1);
+  }
+}
+
 const bump = (v, lvl) => {
   const [ma, mi, pa] = v.split('.').map(Number);
   if (lvl === 'major') return `${ma + 1}.0.0`;
