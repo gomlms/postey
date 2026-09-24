@@ -3,8 +3,14 @@
  *  outbound messages log like any send. */
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { zValidator } from '@hono/zod-validator';
-import { newId, notifyInboxHub, replyThreadHeaders } from '@postey/shared';
+import { validate } from '../lib/validate';
+import {
+  newId,
+  notifyInboxHub,
+  replyThreadHeaders,
+  pageLimit,
+  contentDisposition,
+} from '@postey/shared';
 import { purgeAddresses } from '../lib/inbox-purge';
 import type { Bindings, Variables } from '../types';
 
@@ -53,7 +59,7 @@ app.get('/inbox/addresses/:id', async (c) => {
 
 app.post(
   '/inbox/addresses',
-  zValidator(
+  validate(
     'json',
     z.object({
       domain_id: z.string().min(1),
@@ -178,19 +184,22 @@ const THREAD_SCAN = 300;
 const THREAD_COLS = `m.id, COALESCE(m.thread_id, m.id) AS root_id, m.address_id, m.from_email,
   m.from_name, m.to_email, m.subject, m.snippet, m.reply_to_message_id, m.read_at, m.created_at`;
 const THREAD_LIST_ALL = `SELECT ${THREAD_COLS} FROM inbox_messages m
-  ORDER BY m.created_at DESC LIMIT ?`;
+  WHERE m.created_at < ? ORDER BY m.created_at DESC LIMIT ?`;
 const THREAD_LIST_ADDRESS = `SELECT ${THREAD_COLS} FROM inbox_messages m
-  WHERE m.address_id = ? ORDER BY m.created_at DESC LIMIT ?`;
+  WHERE m.address_id = ? AND m.created_at < ? ORDER BY m.created_at DESC LIMIT ?`;
 
 const stripReply = (subject: string): string => subject.replace(/^\s*((re|fwd?|fw)\s*:\s*)+/i, '');
 
 app.get('/inbox/messages', async (c) => {
   const addressId = c.req.query('address_id') || null;
-  const limit = Math.min(Number(c.req.query('limit') ?? 50), 100);
+  const limit = pageLimit(c.req.query('limit'), 50, 100);
+  // "Load older": only mail before this time. A thread can reappear on a
+  // later page (its older messages); the dashboard keeps the first copy.
+  const before = Number(c.req.query('before')) || Date.now() + 60_000;
   const inbound = await (
     addressId
-      ? c.env.DB.prepare(THREAD_LIST_ADDRESS).bind(addressId, THREAD_SCAN)
-      : c.env.DB.prepare(THREAD_LIST_ALL).bind(THREAD_SCAN)
+      ? c.env.DB.prepare(THREAD_LIST_ADDRESS).bind(addressId, before, THREAD_SCAN)
+      : c.env.DB.prepare(THREAD_LIST_ALL).bind(before, THREAD_SCAN)
   ).all<InboundListRow>();
 
   /* Our replies inside these threads: they move a thread's "last activity"
@@ -289,10 +298,11 @@ app.get('/inbox/messages', async (c) => {
      JOIN domains d ON d.id = m.domain_id
      JOIN inbox_addresses a ON a.domain_id = d.id AND m.from_email = a.local_part || '@' || d.name
      WHERE m.api_key_id IS NULL AND m.in_reply_to_inbox_id IS NULL ${sentFilter}
+       AND m.created_at < ?
        AND NOT EXISTS (SELECT 1 FROM inbox_messages im WHERE im.reply_to_message_id = m.id)
      ORDER BY m.created_at DESC LIMIT ?`
   )
-    .bind(...(addressId ? [addressId, limit] : [limit]))
+    .bind(...(addressId ? [addressId, before, limit] : [before, limit]))
     .all<{
       id: string;
       address_id: string;
@@ -326,7 +336,19 @@ app.get('/inbox/messages', async (c) => {
   ]
     .sort((a, b) => Number(b.created_at) - Number(a.created_at))
     .slice(0, limit);
-  return c.json({ data: rows });
+  /* Next page. When the page was cut at `limit`, continue from the last
+   * row shown (conversations cut off below it come back, plus some already
+   * shown, which the dashboard drops). When the scan itself was full,
+   * continue below the oldest message scanned. The cursor always moves
+   * back in time, so paging ends. */
+  let nextBefore: number | null = null;
+  if (rows.length === limit) nextBefore = Number(rows[rows.length - 1].created_at);
+  if (inbound.results.length === THREAD_SCAN) {
+    const oldest = Math.min(...inbound.results.map((r) => Number(r.created_at)));
+    nextBefore = nextBefore === null ? oldest : Math.max(Math.min(nextBefore, before - 1), oldest);
+  }
+  if (nextBefore !== null && nextBefore >= before) nextBefore = before - 1;
+  return c.json({ data: rows, next_before: nextBefore });
 });
 
 /* ── conversations ───────────────────────────────────────────────────
@@ -363,20 +385,20 @@ app.get('/inbox/conversations/:id', async (c) => {
   const outbound = (
     await c.env.DB.prepare(
       `SELECT id, from_email, to_json, subject, status, body_r2_key, created_at, sent_at
-       FROM messages WHERE thread_id = ? ORDER BY created_at LIMIT 50`
+       FROM messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT 50`
     )
       .bind(threadId)
       .all<Record<string, unknown>>()
-  ).results;
+  ).results.reverse(); // the newest 50, oldest first
   const inbound = (
     await c.env.DB.prepare(
-      `SELECT id, address_id, from_email, from_name, to_email, subject, body_r2_key,
+      `SELECT id, address_id, from_email, from_name, reply_to_email, to_email, subject, body_r2_key,
               reply_to_message_id, read_at, created_at
-       FROM inbox_messages WHERE thread_id = ? ORDER BY created_at LIMIT 50`
+       FROM inbox_messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT 50`
     )
       .bind(threadId)
       .all<Record<string, unknown>>()
-  ).results;
+  ).results.reverse(); // the newest 50, oldest first
 
   if (outbound.length + inbound.length === 0) return c.json({ error: 'Not found' }, 404);
 
@@ -406,6 +428,8 @@ app.get('/inbox/conversations/:id', async (c) => {
         id: r.id as string,
         from: r.from_email as string,
         from_name: r.from_name as string | null,
+        /** Where a reply goes, when the sender set Reply-To. */
+        reply_to: (r.reply_to_email as string | null) ?? null,
         to: [r.to_email as string],
         subject: r.subject as string,
         text: body.text,
@@ -438,8 +462,10 @@ app.get('/inbox/conversations/:id', async (c) => {
     ? (firstInbound.from_email as string)
     : ((JSON.parse((outbound[0]?.to_json as string) ?? '[]') as string[])[0] ?? null);
 
+  // ?peek=1: shown without the reader choosing it (the Inbox opens the
+  // newest conversation by itself) - don't mark it read.
   const unread = inbound.filter((r) => !r.read_at).map((r) => r.id as string);
-  if (unread.length > 0) {
+  if (unread.length > 0 && c.req.query('peek') !== '1') {
     await c.env.DB.prepare(
       `UPDATE inbox_messages SET read_at = ? WHERE id IN (${unread.map(() => '?').join(', ')}) AND read_at IS NULL`
     )
@@ -455,7 +481,7 @@ app.get('/inbox/conversations/:id', async (c) => {
       our_address: ourAddress,
       address_id: addressRow?.id ?? null,
       counterpart,
-      had_unread: unread.length > 0,
+      had_unread: unread.length > 0 && c.req.query('peek') !== '1',
       messages: entries,
     },
   });
@@ -547,7 +573,10 @@ app.get('/inbox/messages/:id/attachments/:idx', async (c) => {
   return new Response(file.body, {
     headers: {
       'Content-Type': manifest.type || 'application/octet-stream',
-      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${manifest.filename.replaceAll('"', '')}"`,
+      'Content-Disposition': contentDisposition(
+        inline ? 'inline' : 'attachment',
+        manifest.filename
+      ),
       'Cache-Control': 'private, max-age=300',
       // Hostile mail must never script against the dashboard origin.
       'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'",
@@ -649,7 +678,7 @@ const emailAttachments = (files: DecodedFile[]): object =>
 
 app.post(
   '/inbox/compose',
-  zValidator(
+  validate(
     'json',
     z.object({
       address_id: z.string().min(1),
@@ -680,9 +709,10 @@ app.post(
 
     const recipients = [...new Set(input.to.map((t) => t.toLowerCase()))];
     const suppressed = await c.env.DB.prepare(
-      `SELECT address FROM suppressions WHERE address IN (${recipients.map(() => '?').join(', ')}) LIMIT 1`
+      `SELECT address FROM suppressions WHERE address IN (${recipients.map(() => '?').join(', ')})
+       AND (domain_id IS NULL OR domain_id = ?) LIMIT 1`
     )
-      .bind(...recipients)
+      .bind(...recipients, address.d_id)
       .first<{ address: string }>();
     if (suppressed) {
       return c.json({ error: `${suppressed.address} is on the suppression list` }, 409);
@@ -761,7 +791,7 @@ app.post(
 
 app.post(
   '/inbox/messages/:id/reply',
-  zValidator(
+  validate(
     'json',
     z.object({
       html: z.string().max(500_000).nullish(),
@@ -780,7 +810,8 @@ app.post(
     if (!input.html && !input.text) return c.json({ error: 'A reply body is required' }, 422);
 
     const inbound = await c.env.DB.prepare(
-      `SELECT m.id, m.thread_id, m.address_id, m.from_email, m.subject, m.message_id_header, m.references_header,
+      `SELECT m.id, m.thread_id, m.address_id, m.from_email, m.reply_to_email, m.subject,
+              m.message_id_header, m.references_header,
               p.provider_message_id AS parent_provider_message_id, a.local_part,
               d.id AS d_id, d.name AS domain_name, d.status AS domain_status
        FROM inbox_messages m
@@ -795,6 +826,7 @@ app.post(
         thread_id: string | null;
         address_id: string;
         from_email: string;
+        reply_to_email: string | null;
         subject: string;
         message_id_header: string | null;
         references_header: string | null;
@@ -809,13 +841,16 @@ app.post(
       return c.json({ error: `${inbound.domain_name} is not active - activate it to reply` }, 409);
     }
 
+    // Replies go to Reply-To when the sender set one (contact forms,
+    // help desks, noreply@ senders).
+    const recipient = inbound.reply_to_email ?? inbound.from_email;
     const suppressed = await c.env.DB.prepare(
-      'SELECT 1 FROM suppressions WHERE address = ? LIMIT 1'
+      'SELECT 1 FROM suppressions WHERE address = ? AND (domain_id IS NULL OR domain_id = ?) LIMIT 1'
     )
-      .bind(inbound.from_email)
+      .bind(recipient, inbound.d_id)
       .first();
     if (suppressed) {
-      return c.json({ error: `${inbound.from_email} is on the suppression list` }, 409);
+      return c.json({ error: `${recipient} is on the suppression list` }, 409);
     }
 
     const fromEmail = `${inbound.local_part}@${inbound.domain_name}`;
@@ -854,7 +889,7 @@ app.post(
         inbound.thread_id ?? inbound.id,
         inbound.d_id,
         fromEmail,
-        JSON.stringify([inbound.from_email]),
+        JSON.stringify([recipient]),
         fromEmail,
         subject,
         bodyKey,
@@ -863,7 +898,7 @@ app.post(
       ),
       c.env.DB.prepare(
         "INSERT INTO message_recipients (message_id, address, kind, status, updated_at) VALUES (?, ?, 'to', 'queued', ?)"
-      ).bind(id, inbound.from_email, now),
+      ).bind(id, recipient, now),
       c.env.DB.prepare(
         "INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, 'queued', ?, ?)"
       ).bind(newId('evt'), id, JSON.stringify({ reply_to: inbound.id }), now),
@@ -878,7 +913,7 @@ app.post(
     );
 
     const sent = await sendRecorded(c.env, id, {
-      to: [inbound.from_email],
+      to: [recipient],
       from: fromEmail,
       subject,
       ...(html ? { html } : {}),

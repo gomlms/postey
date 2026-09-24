@@ -1,3 +1,4 @@
+import { pageLimit, contentDisposition } from '@postey/shared';
 /** Email log + overview stats. */
 import { Hono } from 'hono';
 import { lastBackup } from '../lib/backup';
@@ -131,12 +132,20 @@ app.get('/messages/status-counts', async (c) => {
 });
 
 app.get('/messages', async (c) => {
-  const limit = Math.min(Number(c.req.query('limit') ?? 50), 100);
+  const limit = pageLimit(c.req.query('limit'), 50, 100);
+  // Cursor = (created_at, id) of the last row shown. With the timestamp
+  // alone, emails sent in the same millisecond vanished at a page boundary.
   const before = Number(c.req.query('before') ?? Date.now() + 60_000);
+  const beforeId = c.req.query('before_id');
   const status = c.req.query('status');
   const { where, binds } = messageFilters(c);
-  where.unshift('m.created_at < ?');
-  binds.unshift(before);
+  if (beforeId) {
+    where.unshift('(m.created_at < ? OR (m.created_at = ? AND m.id < ?))');
+    binds.unshift(before, before, beforeId);
+  } else {
+    where.unshift('m.created_at < ?');
+    binds.unshift(before);
+  }
   if (status) {
     where.push('m.status = ?');
     binds.push(status);
@@ -147,14 +156,16 @@ app.get('/messages', async (c) => {
             m.template_id, m.created_at, m.completed_at,
             (SELECT COUNT(*) FROM message_recipients r WHERE r.message_id = m.id) AS recipient_count
      FROM messages m WHERE ${where.join(' AND ')}
-     ORDER BY m.created_at DESC LIMIT ?`
+     ORDER BY m.created_at DESC, m.id DESC LIMIT ?`
   )
     .bind(...binds)
     .all();
-  const results = rows.results as { created_at: number }[];
+  const results = rows.results as { created_at: number; id: string }[];
+  const last = results.length === limit ? results[results.length - 1] : null;
   return c.json({
     data: results,
-    nextBefore: results.length === limit ? results[results.length - 1].created_at : null,
+    nextBefore: last?.created_at ?? null,
+    nextBeforeId: last?.id ?? null,
   });
 });
 
@@ -209,7 +220,7 @@ app.get('/messages/:id/attachments/:idx', async (c) => {
   return new Response(file.body, {
     headers: {
       'Content-Type': manifest.type || 'application/octet-stream',
-      'Content-Disposition': `attachment; filename="${manifest.filename.replaceAll('"', '')}"`,
+      'Content-Disposition': contentDisposition('attachment', manifest.filename),
       'Cache-Control': 'private, max-age=300',
     },
   });

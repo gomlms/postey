@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MailOpen, MoreHorizontal, Paperclip, SquarePen, Trash2, X } from 'lucide-react';
 import { api, fmtTime, fmtWhen } from '@/lib/api';
 import { cleanSnippet, EmailBody } from '@/lib/email-view';
@@ -65,6 +65,8 @@ interface ConvMessage {
   id: string;
   from: string;
   from_name?: string | null;
+  /** Where a reply goes, when the sender set Reply-To. */
+  reply_to?: string | null;
   to: string[];
   subject: string;
   status?: string;
@@ -95,14 +97,36 @@ function InboxPage(): ReactElement {
     queryFn: () => api.get<InboxAddressRow[]>('/api/inbox/addresses'),
     staleTime: 30_000,
   });
-  const messages = useQuery({
+  const pages = useInfiniteQuery({
     queryKey: ['inbox-messages', addr ?? 'all'],
-    queryFn: () => api.get<MessageRow[]>(`/api/inbox/messages${addr ? `?address_id=${addr}` : ''}`),
+    queryFn: ({ pageParam }) => {
+      const p = new URLSearchParams();
+      if (addr) p.set('address_id', addr);
+      if (pageParam) p.set('before', String(pageParam));
+      return api.page<{ data: MessageRow[]; next_before: number | null }>(
+        `/api/inbox/messages?${p}`
+      );
+    },
+    initialPageParam: null as number | null,
+    getNextPageParam: (last) => last.next_before ?? null,
     staleTime: 10_000,
   });
+  // A conversation can come back on a later page (its older messages):
+  // keep the first, newest, copy.
+  const messages = useMemo(() => {
+    const seen = new Set<string>();
+    const rows = (pages.data?.pages ?? [])
+      .flatMap((pg) => pg.data)
+      .filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+    return { data: pages.data ? rows : undefined, isLoading: pages.isLoading };
+  }, [pages.data, pages.isLoading]);
+  /* The conversation the Inbox opened by itself (below) is only peeked at:
+   * it stays unread until the reader picks it. */
+  const [autoOpened, setAutoOpened] = useState<string | null>(null);
+  const peek = Boolean(msg) && msg === autoOpened;
   const detail = useQuery({
-    queryKey: ['inbox-conversation', msg],
-    queryFn: () => api.get<Conversation>(`/api/inbox/conversations/${msg}`),
+    queryKey: ['inbox-conversation', msg, peek],
+    queryFn: () => api.get<Conversation>(`/api/inbox/conversations/${msg}${peek ? '?peek=1' : ''}`),
     enabled: Boolean(msg),
   });
   // Opening a conversation marks its mail read server-side - refresh badges.
@@ -118,6 +142,7 @@ function InboxPage(): ReactElement {
   useEffect(() => {
     const first = messages.data?.[0];
     if (!msg && first) {
+      setAutoOpened(first.id);
       void navigate({ search: (prev) => ({ ...prev, msg: first.id }), replace: true });
     }
   }, [msg, messages.data, navigate]);
@@ -193,80 +218,93 @@ function InboxPage(): ReactElement {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {messages.data?.length ? (
-            messages.data.map((m) => {
-              const active = m.id === msg;
-              const sent = m.direction === 'outbound';
-              const unread = !sent && !m.read_at;
-              return (
-                <Link
-                  key={m.id}
-                  to="/inbox"
-                  search={{ ...(addr ? { addr } : {}), msg: m.id }}
-                  className={`block border-b border-[#efe9df] px-4 py-3 transition ${
-                    active
-                      ? 'border-l-[3px] border-l-accent bg-accent-soft pl-[13px]'
-                      : 'hover:bg-paper/60'
-                  }`}
-                >
-                  <div className="flex items-baseline justify-between gap-2">
-                    <p
-                      className={`flex min-w-0 items-baseline gap-1.5 text-[13px] text-ink ${
-                        unread ? 'font-bold' : 'font-medium'
-                      }`}
-                    >
-                      {unread && (
-                        <span className="h-1.5 w-1.5 shrink-0 self-center rounded-full bg-accent" />
-                      )}
-                      {sent ? (
-                        <>
-                          <span className="min-w-0 truncate" title={m.to_email}>
-                            <span className="text-ink-soft">→ </span>
-                            {m.to_email.split('@')[0]}
-                          </span>
-                          <span className="shrink-0 rounded-full bg-ok-soft px-1.5 py-px font-mono text-[9.5px] font-bold text-ok">
-                            sent
-                          </span>
-                        </>
-                      ) : (
-                        <span className="min-w-0 truncate">{m.from_name || m.from_email}</span>
-                      )}
-                      {m.thread_count > 1 && (
-                        <span className="shrink-0 font-mono text-[10.5px] font-medium text-ink-soft tabular-nums">
-                          {m.thread_count}
-                        </span>
-                      )}
-                    </p>
-                    <span
-                      className="shrink-0 text-[10.5px] text-ink-soft tabular-nums"
-                      title={fmtTime(m.created_at)}
-                    >
-                      {fmtWhen(m.created_at)}
-                    </span>
-                  </div>
-                  <p
-                    className={`mt-0.5 truncate text-[12.5px] text-ink ${
-                      unread ? 'font-semibold' : ''
+            <>
+              {messages.data.map((m) => {
+                const active = m.id === msg;
+                const sent = m.direction === 'outbound';
+                const unread = !sent && !m.read_at;
+                return (
+                  <Link
+                    key={m.id}
+                    to="/inbox"
+                    search={{ ...(addr ? { addr } : {}), msg: m.id }}
+                    onClick={() => setAutoOpened(null)}
+                    className={`block border-b border-[#efe9df] px-4 py-3 transition ${
+                      active
+                        ? 'border-l-[3px] border-l-accent bg-accent-soft pl-[13px]'
+                        : 'hover:bg-paper/60'
                     }`}
                   >
-                    {m.subject}
-                  </p>
-                  {(m.snippet || (m.last_kind === 'outbound' && !sent)) && (
-                    <p className="mt-0.5 truncate text-[11.5px] text-ink-soft">
-                      {m.last_kind === 'outbound' && !sent && (
-                        <span className="font-medium text-ink-soft/80">You replied · </span>
-                      )}
-                      {cleanSnippet(m.snippet)}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p
+                        className={`flex min-w-0 items-baseline gap-1.5 text-[13px] text-ink ${
+                          unread ? 'font-bold' : 'font-medium'
+                        }`}
+                      >
+                        {unread && (
+                          <span className="h-1.5 w-1.5 shrink-0 self-center rounded-full bg-accent" />
+                        )}
+                        {sent ? (
+                          <>
+                            <span className="min-w-0 truncate" title={m.to_email}>
+                              <span className="text-ink-soft">→ </span>
+                              {m.to_email.split('@')[0]}
+                            </span>
+                            <span className="shrink-0 rounded-full bg-ok-soft px-1.5 py-px font-mono text-[9.5px] font-bold text-ok">
+                              sent
+                            </span>
+                          </>
+                        ) : (
+                          <span className="min-w-0 truncate">{m.from_name || m.from_email}</span>
+                        )}
+                        {m.thread_count > 1 && (
+                          <span className="shrink-0 font-mono text-[10.5px] font-medium text-ink-soft tabular-nums">
+                            {m.thread_count}
+                          </span>
+                        )}
+                      </p>
+                      <span
+                        className="shrink-0 text-[10.5px] text-ink-soft tabular-nums"
+                        title={fmtTime(m.created_at)}
+                      >
+                        {fmtWhen(m.created_at)}
+                      </span>
+                    </div>
+                    <p
+                      className={`mt-0.5 truncate text-[12.5px] text-ink ${
+                        unread ? 'font-semibold' : ''
+                      }`}
+                    >
+                      {m.subject}
                     </p>
-                  )}
-                </Link>
-              );
-            })
+                    {(m.snippet || (m.last_kind === 'outbound' && !sent)) && (
+                      <p className="mt-0.5 truncate text-[11.5px] text-ink-soft">
+                        {m.last_kind === 'outbound' && !sent && (
+                          <span className="font-medium text-ink-soft/80">You replied · </span>
+                        )}
+                        {cleanSnippet(m.snippet)}
+                      </p>
+                    )}
+                  </Link>
+                );
+              })}
+              {pages.hasNextPage && (
+                <button
+                  type="button"
+                  onClick={() => void pages.fetchNextPage()}
+                  disabled={pages.isFetchingNextPage}
+                  className="block w-full px-4 py-3 text-center text-[12px] font-medium text-ink-soft transition hover:bg-paper/60 hover:text-ink disabled:opacity-60"
+                >
+                  {pages.isFetchingNextPage ? 'Loading…' : 'Load older conversations'}
+                </button>
+              )}
+            </>
           ) : messages.isLoading ? (
             <ListSkeleton />
           ) : (
             <div className="px-4 py-8 text-center text-xs leading-relaxed text-ink-soft">
               {addresses.data?.length
-                ? 'No mail yet. Replies to your sends land here once Email Routing points at the inbound worker.'
+                ? "No mail yet. Replies to your sends and mail to your addresses land here once receiving is set up on the address's domain."
                 : 'Create an address to start receiving.'}
             </div>
           )}
@@ -706,7 +744,7 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
   /* The reply goes to whoever the thread is with: the last inbound sender,
    * or (for a thread we started with no reply yet) the original recipients. */
   const replyTo = latestInbound
-    ? [latestInbound.from]
+    ? [latestInbound.reply_to ?? latestInbound.from]
     : root?.kind === 'outbound' && root.to.length
       ? root.to
       : d.counterpart

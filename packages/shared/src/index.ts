@@ -462,3 +462,19 @@ export async function processWebhookJob(db: WebhookDb, msg: WebhookJobMessage): 
   }
   msg.retry({ delaySeconds: RETRY_DELAYS[msg.attempts - 1] ?? 600 });
 }
+
+/** A `?limit=` value clamped to 1..max. Blank, NaN or negative (SQLite
+ *  treats LIMIT -1 as "no limit") fall back to the default. */
+export function pageLimit(raw: string | undefined, fallback: number, max: number): number {
+  const n = Number.parseInt(raw ?? '', 10);
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, max) : fallback;
+}
+
+/** A Content-Disposition value that survives any filename: an ASCII
+ *  fallback (quotes, controls and non-ASCII replaced) plus the RFC 5987
+ *  UTF-8 form. A raw "简历.pdf" or a CR/LF would make the Response
+ *  constructor throw. */
+export function contentDisposition(kind: 'inline' | 'attachment', filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7e]|["\\]/g, '_').trim() || 'download';
+  return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}

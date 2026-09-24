@@ -105,8 +105,9 @@ export async function deliverNow(
       )
         .bind(day)
         .run();
+      // Retryable: no email.failed webhook, or receivers would see
+      // failed and then sent once the caller's retry goes through.
       await setStatus(env, args.id, 'failed', code, err.message);
-      await dispatchWebhooks(env, ctx, webhookRow, 'failed');
       return {
         kind: 'error',
         http: 429,
@@ -132,13 +133,24 @@ export async function deliverNow(
       // recipient we know exactly who - mirror it into our list.
       const now = Date.now();
       const only = [...lists.to, ...lists.cc, ...lists.bcc];
-      if (only.length === 1) {
-        await env.DB.prepare(
-          'INSERT INTO suppressions (id, domain_id, address, reason, source_message_id, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING'
-        )
-          .bind(newId('sup'), null, only[0], 'hard_bounce', args.id, now)
-          .run();
+      if (only.length > 1) {
+        // Cloudflare refuses the whole send and doesn't say which address,
+        // so nobody got it: say so instead of answering 200.
+        await setStatus(env, args.id, 'failed', code, err.message);
+        await dispatchWebhooks(env, ctx, webhookRow, 'failed');
+        return {
+          kind: 'error',
+          http: 422,
+          code,
+          message:
+            'Cloudflare refused the send because one of the recipients is on its suppression list, so no one received it. Remove that address and send again with a new Idempotency-Key.',
+        };
       }
+      await env.DB.prepare(
+        'INSERT INTO suppressions (id, domain_id, address, reason, source_message_id, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING'
+      )
+        .bind(newId('sup'), null, only[0], 'hard_bounce', args.id, now)
+        .run();
       await setStatus(env, args.id, 'suppressed', code, err.message);
       await dispatchWebhooks(env, ctx, webhookRow, 'suppressed');
       return { kind: 'suppressed', code };
@@ -157,9 +169,9 @@ export async function deliverNow(
     }
 
     /* E_DELIVERY_FAILED, E_INTERNAL_SERVER_ERROR, unknown: the caller retries
-     * (safely, thanks to idempotency keys re-attempting failed messages). */
+     * (safely, thanks to idempotency keys re-attempting failed messages).
+     * Retryable, so no email.failed webhook. */
     await setStatus(env, args.id, 'failed', code, err.message);
-    await dispatchWebhooks(env, ctx, webhookRow, 'failed');
     return { kind: 'error', http: 502, code, message: err.message };
   }
 

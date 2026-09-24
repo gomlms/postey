@@ -48,19 +48,25 @@ export default {
     /* Postey's receiving test email (lib/probe.ts in the api worker): sent
      * to a real inbox address with an X-Postey-Probe header, or to
      * postey-probe@ when the domain has none. Infrastructure, not inbox:
-     * drop it. Never rejected, so a bounce can't advertise the scheme. */
-    if (message.headers.has('x-postey-probe') || localPart.startsWith('postey-probe')) {
-      return;
-    }
+     * drop it - but only when the nonce is one Postey sent, so a forged
+     * header can't make real mail vanish. Never rejected, so a bounce
+     * can't advertise the scheme. */
+    if (localPart.startsWith('postey-probe')) return;
+    const probeNonce = message.headers.get('x-postey-probe');
+    if (probeNonce && (await isOurProbe(env, toDomain, probeNonce))) return;
 
-    const address = await env.DB.prepare(
-      `SELECT a.id, a.domain_id FROM inbox_addresses a
-       JOIN domains d ON d.id = a.domain_id
-       WHERE d.name = ? AND a.local_part = ?`
-    )
-      .bind(toDomain, localPart)
-      .first<{ id: string; domain_id: string }>()
-      .catch(() => null);
+    /* support+billing@ lands in support@ when there is no exact address. */
+    const findAddress = (local: string) =>
+      env.DB.prepare(
+        `SELECT a.id, a.domain_id FROM inbox_addresses a
+         JOIN domains d ON d.id = a.domain_id
+         WHERE d.name = ? AND a.local_part = ?`
+      )
+        .bind(toDomain, local)
+        .first<{ id: string; domain_id: string }>()
+        .catch(() => null);
+    let address = await findAddress(localPart);
+    if (!address && localPart.includes('+')) address = await findAddress(localPart.split('+')[0]);
     if (!address) {
       message.setReject('This address is not monitored');
       return;
@@ -89,6 +95,17 @@ async function storeInbound(
   const now = Date.now();
   const id = newId('inb');
 
+  /* A sending server that retries after a lost acknowledgement delivers the
+   * same Message-ID again: keep one copy. */
+  if (parsed.messageId) {
+    const dup = await env.DB.prepare(
+      'SELECT 1 AS ok FROM inbox_messages WHERE message_id_header = ? AND address_id = ? LIMIT 1'
+    )
+      .bind(parsed.messageId, meta.address.id)
+      .first<{ ok: number }>();
+    if (dup) return;
+  }
+
   const text = parsed.text ?? null;
   const html = parsed.html ?? null;
   const snippet = snippetOf(text, html);
@@ -105,28 +122,42 @@ async function storeInbound(
   let parentId: string | null = null;
   // The thread root: the parent's thread if this is a reply, else this mail.
   let threadId = id;
-  // One indexed lookup for every form of every reference (with and without
-  // angle brackets); the earliest reference that matches wins, so
-  // In-Reply-To beats older References.
+  // One indexed lookup per table for every form of every reference (with
+  // and without angle brackets). The earliest reference that matches wins,
+  // so In-Reply-To beats older References. A match on our own send sets the
+  // parent; a match on earlier received mail (a follow-up, a reply-all)
+  // joins that thread.
   const forms = refIds.map((ref) => {
     const bare = ref.replace(/^<|>$/g, '');
     return [ref, `<${bare}>`, bare];
   });
   const keys = [...new Set(forms.flat())];
   if (keys.length) {
-    const hits = (
-      await env.DB.prepare(
-        `SELECT id, thread_id, provider_message_id FROM messages
-         WHERE provider_message_id IN (${keys.map(() => '?').join(', ')})`
+    const marks = keys.map(() => '?').join(', ');
+    const [sent, received] = await Promise.all([
+      env.DB.prepare(
+        `SELECT id, thread_id, provider_message_id AS ref FROM messages
+         WHERE provider_message_id IN (${marks})`
       )
         .bind(...keys)
-        .all<{ id: string; thread_id: string | null; provider_message_id: string }>()
-    ).results;
+        .all<{ id: string; thread_id: string | null; ref: string }>(),
+      env.DB.prepare(
+        `SELECT id, thread_id, message_id_header AS ref FROM inbox_messages
+         WHERE message_id_header IN (${marks}) AND address_id = ?`
+      )
+        .bind(...keys, meta.address.id)
+        .all<{ id: string; thread_id: string | null; ref: string }>(),
+    ]);
     for (const f of forms) {
-      const hit = hits.find((h) => f.includes(h.provider_message_id));
-      if (hit) {
-        parentId = hit.id;
-        threadId = hit.thread_id ?? hit.id;
+      const out = sent.results.find((h) => f.includes(h.ref));
+      if (out) {
+        parentId = out.id;
+        threadId = out.thread_id ?? out.id;
+        break;
+      }
+      const inb = received.results.find((h) => f.includes(h.ref));
+      if (inb) {
+        threadId = inb.thread_id ?? inb.id;
         break;
       }
     }
@@ -168,29 +199,40 @@ async function storeInbound(
   const bodyKey = `inbox/${id}.json`;
   await env.BODIES.put(bodyKey, JSON.stringify({ html, text, attachments }));
 
-  await env.DB.prepare(
-    `INSERT INTO inbox_messages (id, thread_id, address_id, domain_id, from_email, from_name, to_email,
-       subject, snippet, body_r2_key, message_id_header, references_header,
-       reply_to_message_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(
-      id,
-      threadId,
-      meta.address.id,
-      meta.address.domain_id,
-      parsed.from?.address?.toLowerCase() ?? meta.from,
-      parsed.from?.name || null,
-      meta.to,
-      parsed.subject ?? '(no subject)',
-      snippet || null,
-      bodyKey,
-      parsed.messageId ?? null,
-      parsed.references?.trim().slice(0, 4000) || null,
-      parentId,
-      now
+  const fromEmail = parsed.from?.address?.toLowerCase() ?? meta.from;
+  // Replies go to Reply-To when the sender set one (contact forms, help
+  // desks, noreply@ senders).
+  const replyTo = parsed.replyTo?.find((a) => a.address)?.address?.toLowerCase() ?? null;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO inbox_messages (id, thread_id, address_id, domain_id, from_email, from_name, to_email,
+         subject, snippet, body_r2_key, message_id_header, references_header,
+         reply_to_message_id, reply_to_email, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run();
+      .bind(
+        id,
+        threadId,
+        meta.address.id,
+        meta.address.domain_id,
+        fromEmail,
+        parsed.from?.name || null,
+        meta.to,
+        parsed.subject ?? '(no subject)',
+        snippet || null,
+        bodyKey,
+        parsed.messageId ?? null,
+        parsed.references?.trim().slice(0, 4000) || null,
+        parentId,
+        replyTo && replyTo !== fromEmail ? replyTo : null,
+        now
+      )
+      .run();
+  } catch (err) {
+    // Nothing points at the objects written above; don't leave them behind.
+    await env.BODIES.delete([bodyKey, ...attachments.map((a) => a.key)]).catch(() => undefined);
+    throw err;
+  }
 
   // Open dashboard tabs refresh their inbox; never blocks storing the mail.
   ctx.waitUntil(
@@ -270,6 +312,22 @@ function stripHistory(body: string): string {
 function snippetOf(text: string | null, html: string | null): string {
   const source = text ?? (html ? htmlToLines(html) : '');
   return stripHistory(source).replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
+/** True when `nonce` is one of the last test emails Postey sent the domain. */
+async function isOurProbe(env: Bindings, domainName: string, nonce: string): Promise<boolean> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT s.value FROM settings s JOIN domains d ON s.key = 'receiving_probe:' || d.id
+       WHERE d.name = ?`
+    )
+      .bind(domainName)
+      .first<{ value: string }>();
+    const nonces = row ? ((JSON.parse(row.value) as { nonces?: string[] }).nonces ?? []) : [];
+    return nonces.includes(nonce.trim());
+  } catch {
+    return false;
+  }
 }
 
 /** Record that mail for this domain reached the worker. Written at most

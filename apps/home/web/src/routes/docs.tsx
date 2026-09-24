@@ -158,7 +158,7 @@ function DocsPage(): ReactElement {
               ],
               [
                 'idempotency_key',
-                'Also accepted as an Idempotency-Key header (header wins). Retries with the same key return the same message; a previously failed message is re-attempted, not replayed.',
+                'Also accepted as an Idempotency-Key header (header wins). Retries with the same key return the same message; a previously failed message is re-attempted, not replayed. The same key with a different payload is refused with 409 invalid_idempotent_request.',
               ],
             ]}
           />
@@ -167,8 +167,11 @@ function DocsPage(): ReactElement {
             Delivery happens inline in the request - there is no queue pretending a send worked.{' '}
             <Mono>200</Mono> means Email Service accepted the message. <Mono>429</Mono> with{' '}
             <Mono>Retry-After</Mono> means the reputation-gated daily cap hit - back off and retry.{' '}
-            <Mono>422</Mono> is a validation or suppression rejection; <Mono>502</Mono> is an
-            upstream failure, safe to retry under the same idempotency key.
+            <Mono>422</Mono> is a validation or suppression rejection - including Cloudflare
+            refusing a multi-recipient send because one address is on its suppression list, in which
+            case no one received it; <Mono>502</Mono> is an upstream failure, safe to retry under
+            the same idempotency key. <Mono>409</Mono> means the idempotency key was reused with a
+            different payload.
           </P>
           <H3>Reading sends</H3>
           <P>
@@ -196,7 +199,7 @@ function DocsPage(): ReactElement {
               ],
               [
                 'POST /api/replies/:id/reply',
-                '{ text } - replies as the address that received the mail, threaded via In-Reply-To, recorded in the send log like any send.',
+                "{ text } - replies as the address that received the mail, to the sender's Reply-To when they set one, threaded via In-Reply-To, recorded in the send log like any send. Accepts an Idempotency-Key header (or idempotency_key in the body) so a retry after a timeout sends once.",
               ],
               [
                 'GET /api/conversations/:id',
@@ -211,9 +214,9 @@ function DocsPage(): ReactElement {
             POSTs JSON events - <Mono>email.sent</Mono>, <Mono>email.delivered</Mono>,{' '}
             <Mono>email.bounced</Mono>, <Mono>email.complained</Mono>, <Mono>email.failed</Mono>,{' '}
             <Mono>email.suppressed</Mono>, <Mono>email.reply.received</Mono> (or <Mono>*</Mono>) -
-            with up to three attempts and a delivery log. A <strong>Send test</strong> button in the
-            dashboard fires a signed sample event so you can verify your handler before real
-            traffic.
+            with up to four attempts (retried after 30 s, 2 min and 10 min through the instance's
+            queue) and a delivery log. A <strong>Send test</strong> button in the dashboard fires a
+            signed sample event so you can verify your handler before real traffic.
           </P>
           <P>
             <Mono>email.reply.received</Mono> is full-fidelity: alongside the ids it carries the
@@ -224,8 +227,9 @@ function DocsPage(): ReactElement {
           </P>
           <H3>Verifying signatures</H3>
           <P>
-            Every delivery carries <Mono>Postey-Event</Mono> (the event name) and{' '}
-            <Mono>Postey-Signature</Mono>: <Mono>sha256=</Mono> + HMAC-SHA256 of the raw request
+            Every delivery carries <Mono>Postey-Event</Mono> (the event name),{' '}
+            <Mono>Postey-Event-Id</Mono> (the same on every retry of one event, for de-duplicating),
+            and <Mono>Postey-Signature</Mono>: <Mono>sha256=</Mono> + HMAC-SHA256 of the raw request
             body, hex-encoded, keyed with the endpoint's secret. Verify against the raw bytes before
             parsing:
           </P>
@@ -288,9 +292,10 @@ function verifyPostey(rawBody, signatureHeader) {
           <H2 id="updates">Updates</H2>
           <P>
             Releases are prebuilt, versioned bundles (worker code + D1 migrations). Your instance
-            checks the registry and applies updates with one click from the dashboard - a failed
-            update never takes down a live instance. Nothing in an update, or in normal operation,
-            gives Postey the project access to your mail.
+            checks the registry and applies updates with one click from the dashboard. Database
+            changes only add to the schema, so an update that stops part-way leaves the running
+            version working, and running it again finishes it. Nothing in an update, or in normal
+            operation, gives Postey the project access to your mail.
           </P>
 
           <H2 id="backups">Backups</H2>

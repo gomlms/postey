@@ -113,7 +113,7 @@ function UpdateWizard(): ReactElement {
     // Cache-busted: the endpoint is edge-cached five minutes for instance
     // banners, but the wizard must offer the release that is live right now.
     void wizardApi<{ version?: string }>(`/latest-version?bust=${Date.now()}`)
-      .then(d => setLatest(d.version ?? null))
+      .then((d) => setLatest(d.version ?? null))
       .catch(() => undefined);
   }, []);
 
@@ -124,7 +124,7 @@ function UpdateWizard(): ReactElement {
   // Once the account is verified, land on review with the owning account picked.
   useEffect(() => {
     if (phase !== 'connect' || connect.tokenStatus !== 'ok') return;
-    const owning = connect.installs.find(i => i.instance_name === state?.instanceName);
+    const owning = connect.installs.find((i) => i.instance_name === state?.instanceName);
     if (owning) connect.setAccountId(owning.account_id);
     setPhase('review');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -157,7 +157,10 @@ function UpdateWizard(): ReactElement {
   useEffect(() => {
     if (phase !== 'updating') return;
     const startedAt = Date.now() - elapsed * 1000;
-    const t = window.setInterval(() => setElapsed(Math.round((Date.now() - startedAt) / 1000)), 1000);
+    const t = window.setInterval(
+      () => setElapsed(Math.round((Date.now() - startedAt) / 1000)),
+      1000
+    );
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -184,8 +187,8 @@ function UpdateWizard(): ReactElement {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(body?.error ?? `update failed (${res.status})`);
       }
-      await readSse(res, payload => {
-        if (payload.type === 'step') setSteps(prev => [...prev, payload as unknown as StepEvent]);
+      await readSse(res, (payload) => {
+        if (payload.type === 'step') setSteps((prev) => [...prev, payload as unknown as StepEvent]);
         else if (payload.type === 'done') {
           setResult(payload as unknown as { apiUrl: string; claimCode?: string });
           setPhase('done');
@@ -270,8 +273,8 @@ function UpdateWizard(): ReactElement {
           {error && <ErrorBox>{error}</ErrorBox>}
           <p className="text-[13px] leading-relaxed text-ink-soft">
             Open this page from your instance link - the same id as your deploy URL:{' '}
-            <code className="font-mono text-[12px]">/update?instance=&lt;id&gt;</code>. It was
-            shown (and offered for copy) at the end of your deploy.
+            <code className="font-mono text-[12px]">/update?instance=&lt;id&gt;</code>. It was shown
+            (and offered for copy) at the end of your deploy.
           </p>
         </Card>
       )}
@@ -302,8 +305,9 @@ function UpdateWizard(): ReactElement {
                 {connect.cfEmail ? `Signed in as ${connect.cfEmail}` : 'Access verified'}
               </p>
               <p className="text-[10.5px] text-ink-soft">
-                {connect.accounts.find(a => a.id === connect.accountId)?.name ?? 'Account verified'}
-                {connect.installs.some(i => i.instance_name === state?.instanceName)
+                {connect.accounts.find((a) => a.id === connect.accountId)?.name ??
+                  'Account verified'}
+                {connect.installs.some((i) => i.instance_name === state?.instanceName)
                   ? ` · owns ${state?.instanceName}`
                   : ''}
               </p>
@@ -333,7 +337,7 @@ function UpdateWizard(): ReactElement {
                 What this update brings
               </p>
               <div className="max-h-[260px] space-y-5 overflow-y-auto pr-1">
-                {pending.map(entry => (
+                {pending.map((entry) => (
                   <ReleaseNotes key={entry.version} entry={entry} />
                 ))}
               </div>
@@ -348,12 +352,16 @@ function UpdateWizard(): ReactElement {
             </div>
           )}
           <p className="mt-3 text-[11.5px] leading-relaxed text-ink-soft">
-            A failed update never takes down the running version, and the run resumes safely if
-            interrupted.
+            Database changes in an update only add to the schema, so if an update stops part-way the
+            running version keeps working. Run it again to finish; every step is safe to repeat.
           </p>
           <div className="mt-auto flex items-center justify-end gap-3 pt-6">
             <BackButton onClick={() => setPhase('connect')} />
-            <PrimaryButton onClick={() => void runUpdate()} busy={busy} disabled={!connect.accountId}>
+            <PrimaryButton
+              onClick={() => void runUpdate()}
+              busy={busy}
+              disabled={!connect.accountId}
+            >
               {upToDate ? `Re-apply v${latest ?? ''}` : `Update to v${latest ?? 'latest'}`}
               <ArrowRight className="h-4 w-4" />
             </PrimaryButton>
@@ -378,7 +386,7 @@ function UpdateWizard(): ReactElement {
                   {currentStep}…
                 </h2>
                 <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-soft">
-                  {elapsed}s elapsed · a failed update never takes down the running version.
+                  {elapsed}s elapsed · if this stops part-way, the running version keeps working.
                 </p>
                 <p className="mt-4 text-[11.5px] text-ink-soft">
                   Keep this tab open until it finishes.

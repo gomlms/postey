@@ -6,21 +6,39 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/** Error bodies are `{ error: string }`; anything else (a validator's
+ *  issue list, say) is flattened rather than shown as "[object Object]". */
+function errorText(error: unknown, status: number): string {
+  if (typeof error === 'string' && error) return error;
+  const issue = (error as { issues?: { path?: unknown[]; message?: string }[] } | null)
+    ?.issues?.[0];
+  if (issue?.message) {
+    return issue.path?.length ? `${issue.path.join('.')}: ${issue.message}` : issue.message;
+  }
+  return `Request failed (${status})`;
+}
+
+async function request<T>(path: string, init?: RequestInit, whole = false): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     credentials: 'same-origin',
   });
-  const body = (await res.json().catch(() => null)) as { data?: T; error?: string } | null;
-  if (!res.ok) throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
-  return (body?.data ?? body) as T;
+  const body = (await res.json().catch(() => null)) as { data?: T; error?: unknown } | null;
+  if (!res.ok) throw new ApiError(res.status, errorText(body?.error, res.status));
+  return (whole ? body : (body?.data ?? body)) as T;
 }
 
 export const api = {
   get: <T>(path: string) => request<T>(path),
+  /** The whole response body, for paged lists that carry a cursor next to
+   *  `data`. */
+  page: <T>(path: string) => request<T>(path, undefined, true),
   post: <T>(path: string, body?: unknown) =>
-    request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) }),
+    request<T>(path, {
+      method: 'POST',
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
   put: <T>(path: string, body: unknown) =>
     request<T>(path, { method: 'PUT', body: JSON.stringify(body) }),
   delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),

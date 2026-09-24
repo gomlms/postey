@@ -5,7 +5,7 @@
  */
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { zValidator } from '@hono/zod-validator';
+import { validate } from './lib/validate';
 import type { Bindings, Variables } from './types';
 import {
   claim,
@@ -26,18 +26,18 @@ export { InboxHub } from './lib/inbox-hub';
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
-app.get('/', c => c.json({ name: 'postey-api', status: 'ok' }));
-app.get('/health', c => c.json({ status: 'ok', timestamp: new Date().toISOString() }));
-app.get('/api/health', c => c.json({ status: 'ok', timestamp: new Date().toISOString() }));
+app.get('/', (c) => c.json({ name: 'postey-api', status: 'ok' }));
+app.get('/health', (c) => c.json({ status: 'ok', timestamp: new Date().toISOString() }));
+app.get('/api/health', (c) => c.json({ status: 'ok', timestamp: new Date().toISOString() }));
 
 /* Login-page switch: first-run claim screen vs sign-in. Mirrors Traks: says
  * nothing about who may claim; the code is enforced server-side only. */
-app.get('/api/claim-status', async c => {
+app.get('/api/claim-status', async (c) => {
   const claimed = await isClaimed(c.env);
   return c.json({ claimed, needsCode: !claimed && Boolean(c.env.CLAIM_TOKEN) });
 });
 
-app.get('/api/config', c =>
+app.get('/api/config', (c) =>
   c.json({
     sendUrl: c.env.SEND_URL ?? null,
     sendingDomain: c.env.SENDING_DOMAIN ?? null,
@@ -54,7 +54,7 @@ app.get('/api/config', c =>
 
 app.post(
   '/api/auth/claim',
-  zValidator(
+  validate(
     'json',
     z.object({
       code: z.string().max(128).optional(),
@@ -62,7 +62,7 @@ app.post(
       password: z.string().min(1).max(256),
     })
   ),
-  async c => {
+  async (c) => {
     const result = await claim(c, c.req.valid('json'));
     if (!result.ok) return c.json({ error: result.error }, result.status);
     return c.json({ data: { ok: true } });
@@ -71,12 +71,10 @@ app.post(
 
 app.post(
   '/api/auth/login',
-  zValidator('json', z.object({ email: z.string().email(), password: z.string().max(256) })),
-  async c => {
+  validate('json', z.object({ email: z.string().email(), password: z.string().max(256) })),
+  async (c) => {
     const { email, password } = c.req.valid('json');
-    const user = await c.env.DB.prepare(
-      'SELECT id, password_hash FROM users WHERE email = ?'
-    )
+    const user = await c.env.DB.prepare('SELECT id, password_hash FROM users WHERE email = ?')
       .bind(email.toLowerCase())
       .first<{ id: string; password_hash: string }>();
     // Same error either way - never reveal which half was wrong.
@@ -88,12 +86,12 @@ app.post(
   }
 );
 
-app.post('/api/auth/logout', async c => {
+app.post('/api/auth/logout', async (c) => {
   await destroySession(c);
   return c.json({ data: { ok: true } });
 });
 
-app.get('/api/me', async c => {
+app.get('/api/me', async (c) => {
   const user = await sessionUser(c);
   if (!user) return c.json({ error: 'Unauthorized' }, 401);
   return c.json({ data: user });
@@ -105,7 +103,7 @@ app.use('/api/*', requireAuth);
 
 /* Live inbox updates: the browser's WebSocket is handed to the instance's
  * InboxHub object. Session-authenticated like everything else under /api. */
-app.get('/api/inbox/live', c => {
+app.get('/api/inbox/live', (c) => {
   if (!c.env.INBOX_HUB) {
     return c.json({ error: 'Live updates need an update from postey.app.' }, 501);
   }
@@ -123,7 +121,7 @@ const routes = app
   .route('/api', inboxRoute);
 
 /* Unmatched non-API paths are SPA routes: serve the assets fallback. */
-app.notFound(c => {
+app.notFound((c) => {
   if (!c.req.path.startsWith('/api/') && c.env.ASSETS) {
     return c.env.ASSETS.fetch(c.req.raw);
   }
@@ -142,8 +140,8 @@ export default {
   scheduled(_event: ScheduledEvent, env: Bindings, ctx: ExecutionContext): void {
     ctx.waitUntil(
       runBackup(env)
-        .then(s => console.log(`backup ${s.date}: ${JSON.stringify(s.rows)}`))
-        .catch(err => console.error('backup failed:', err))
+        .then((s) => console.log(`backup ${s.date}: ${JSON.stringify(s.rows)}`))
+        .catch((err) => console.error('backup failed:', err))
     );
   },
 };

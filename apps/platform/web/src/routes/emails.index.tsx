@@ -27,6 +27,7 @@ interface MessageRow {
 interface MessagePage {
   data: MessageRow[];
   nextBefore: number | null;
+  nextBeforeId?: string | null;
 }
 
 type DateKey = 'today' | '7d' | '30d' | 'all';
@@ -66,12 +67,8 @@ const STATUS_ORDER = [
 const PAGE_SIZE = 50;
 
 /** Raw fetch that keeps the cursor - api.get unwraps `.data` and would lose it. */
-async function fetchMessages(params: URLSearchParams): Promise<MessagePage> {
-  const res = await fetch(`/api/messages?${params}`, { credentials: 'same-origin' });
-  const body = (await res.json().catch(() => null)) as MessagePage | null;
-  if (!res.ok || !body) throw new Error('failed to load messages');
-  return body;
-}
+const fetchMessages = (params: URLSearchParams): Promise<MessagePage> =>
+  api.page<MessagePage>(`/api/messages?${params}`);
 
 function EmailsPage(): ReactElement {
   const { status: statusFromUrl } = Route.useSearch();
@@ -119,19 +116,25 @@ function EmailsPage(): ReactElement {
       const p = new URLSearchParams(filterParams);
       p.set('limit', String(PAGE_SIZE));
       if (status) p.set('status', status);
-      if (pageParam) p.set('before', String(pageParam));
+      if (pageParam) {
+        p.set('before', String(pageParam.at));
+        if (pageParam.id) p.set('before_id', pageParam.id);
+      }
       return fetchMessages(p);
     },
-    initialPageParam: 0,
-    getNextPageParam: last => last.nextBefore,
-    refetchInterval: 15_000,
+    initialPageParam: null as { at: number; id: string | null } | null,
+    getNextPageParam: (last) =>
+      last.nextBefore === null ? null : { at: last.nextBefore, id: last.nextBeforeId ?? null },
+    // Live while only the first page is loaded; once someone pages back
+    // through history, refetching every loaded page each 15 s is waste.
+    refetchInterval: (q) => ((q.state.data?.pages.length ?? 1) > 1 ? false : 15_000),
   });
 
-  const rows = messages.data?.pages.flatMap(p => p.data) ?? [];
+  const rows = messages.data?.pages.flatMap((p) => p.data) ?? [];
   const total = Object.values(counts.data ?? {}).reduce((a, b) => a + b, 0);
-  const chipStatuses = STATUS_ORDER.filter(s => (counts.data?.[s] ?? 0) > 0);
+  const chipStatuses = STATUS_ORDER.filter((s) => (counts.data?.[s] ?? 0) > 0);
   const templateSlug = (id: string | null): string | null =>
-    id ? (templates.data?.find(t => t.id === id)?.slug ?? null) : null;
+    id ? (templates.data?.find((t) => t.id === id)?.slug ?? null) : null;
   const setStatus = (s: string): void =>
     void navigate({ search: s ? { status: s } : {}, replace: true });
 
@@ -155,7 +158,7 @@ function EmailsPage(): ReactElement {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-soft/60" />
           <input
             value={q}
-            onChange={e => setQ(e.target.value)}
+            onChange={(e) => setQ(e.target.value)}
             placeholder="Search subject, recipient, or sender…"
             className="w-full rounded-[10px] border border-line bg-card py-2 pl-9 pr-3.5 text-sm text-ink outline-none transition placeholder:text-ink-soft/45 focus:border-accent focus:ring-2 focus:ring-accent/15"
           />
@@ -167,7 +170,7 @@ function EmailsPage(): ReactElement {
           onChange={setDomainId}
           options={[
             { value: '', label: 'All' },
-            ...(domains.data ?? []).map(d => ({ value: d.id, label: d.name })),
+            ...(domains.data ?? []).map((d) => ({ value: d.id, label: d.name })),
           ]}
         />
         <Dropdown
@@ -176,15 +179,20 @@ function EmailsPage(): ReactElement {
           onChange={setTemplateId}
           options={[
             { value: '', label: 'All' },
-            ...(templates.data ?? []).map(t => ({ value: t.id, label: t.slug })),
+            ...(templates.data ?? []).map((t) => ({ value: t.id, label: t.slug })),
           ]}
         />
       </div>
 
       {/* status chips */}
       <div className="flex flex-wrap items-center gap-1">
-        <StatusChip label="All" count={total} active={status === ''} onClick={() => setStatus('')} />
-        {chipStatuses.map(s => (
+        <StatusChip
+          label="All"
+          count={total}
+          active={status === ''}
+          onClick={() => setStatus('')}
+        />
+        {chipStatuses.map((s) => (
           <StatusChip
             key={s}
             label={s}
@@ -229,7 +237,7 @@ function EmailsPage(): ReactElement {
             </>
           }
         >
-          {rows.map(m => (
+          {rows.map((m) => (
             <tr key={m.id} className="transition hover:bg-paper/60">
               <td className="px-4 py-2.5">
                 <Link
@@ -298,7 +306,9 @@ function StatusChip({
       }`}
     >
       {label}
-      <span className={`font-mono text-[10px] tabular-nums ${active ? 'text-ink-soft' : 'text-ink-soft/60'}`}>
+      <span
+        className={`font-mono text-[10px] tabular-nums ${active ? 'text-ink-soft' : 'text-ink-soft/60'}`}
+      >
         {count}
       </span>
     </button>

@@ -26,6 +26,10 @@ interface ProbeState {
   to: string;
   /** Automatic sends since the last manual one. */
   auto: number;
+  /** Nonces of the last few test emails. The inbound worker drops a mail
+   *  carrying X-Postey-Probe only when its nonce is one of these, so a
+   *  forged header can't make real mail disappear. */
+  nonces?: string[];
 }
 
 export interface ProbeView {
@@ -33,14 +37,20 @@ export interface ProbeView {
   sent_at: number | null;
   to: string | null;
   auto: number;
+  nonces: string[];
 }
 
 export function parseProbe(json: string | null | undefined): ProbeView {
   try {
     const s = json ? (JSON.parse(json) as Partial<ProbeState>) : null;
-    return { sent_at: s?.sent_at ?? null, to: s?.to ?? null, auto: s?.auto ?? 0 };
+    return {
+      sent_at: s?.sent_at ?? null,
+      to: s?.to ?? null,
+      auto: s?.auto ?? 0,
+      nonces: s?.nonces ?? [],
+    };
   } catch {
-    return { sent_at: null, to: null, auto: 0 };
+    return { sent_at: null, to: null, auto: 0, nonces: [] };
   }
 }
 
@@ -79,7 +89,12 @@ export async function sendProbe(
       error: `Test email refused - ${err.code ?? 'E_UNKNOWN'}: ${err.message ?? ''}`,
     };
   }
-  const state: ProbeState = { sent_at: Date.now(), to, auto: opts.auto ? opts.prev.auto + 1 : 0 };
+  const state: ProbeState = {
+    sent_at: Date.now(),
+    to,
+    auto: opts.auto ? opts.prev.auto + 1 : 0,
+    nonces: [nonce, ...opts.prev.nonces].slice(0, 5),
+  };
   await env.DB.batch([
     env.DB.prepare(
       'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
@@ -88,5 +103,5 @@ export async function sendProbe(
       'INSERT INTO quota_usage (day, sent) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET sent = sent + 1'
     ).bind(new Date(state.sent_at).toISOString().slice(0, 10)),
   ]);
-  return { ok: true, probe: state };
+  return { ok: true, probe: { ...state, nonces: state.nonces ?? [] } };
 }

@@ -36,7 +36,11 @@ const TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         from: str('Sender: "Name <addr@yourdomain>" or bare address'),
-        to: { type: 'array', items: { type: 'string' }, description: 'Recipient addresses (max 50)' },
+        to: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Recipient addresses (max 50)',
+        },
         subject: str('Subject line'),
         html: str('HTML body (at least one of html/text required)'),
         text: str('Plain-text body'),
@@ -62,17 +66,18 @@ const TOOLS: ToolDef[] = [
       },
       required: ['from', 'to'],
     },
-    request: a => ({ method: 'POST', path: '/api/emails', body: a }),
+    request: (a) => ({ method: 'POST', path: '/api/emails', body: a }),
   },
   {
     name: 'get_email',
-    description: 'Status of a sent email: delivery state, per-recipient status, errors, timestamps.',
+    description:
+      'Status of a sent email: delivery state, per-recipient status, errors, timestamps.',
     inputSchema: {
       type: 'object',
       properties: { id: str('Message id (msg_…) returned by send_email') },
       required: ['id'],
     },
-    request: a => ({ method: 'GET', path: `/api/emails/${a.id}` }),
+    request: (a) => ({ method: 'GET', path: `/api/emails/${encodeURIComponent(String(a.id))}` }),
   },
   {
     name: 'list_emails',
@@ -83,13 +88,23 @@ const TOOLS: ToolDef[] = [
         limit: { type: 'number', description: 'Max results (default 20, max 50)' },
         status: {
           type: 'string',
-          enum: ['queued', 'scheduled', 'sending', 'sent', 'delivered', 'partial', 'bounced', 'failed', 'suppressed'],
+          enum: [
+            'queued',
+            'scheduled',
+            'sending',
+            'sent',
+            'delivered',
+            'partial',
+            'bounced',
+            'failed',
+            'suppressed',
+          ],
           description:
             "Optional status filter ('sent' = accepted by Cloudflare, 'delivered' = confirmed by the recipient's server)",
         },
       },
     },
-    request: a => ({
+    request: (a) => ({
       method: 'GET',
       path: `/api/emails?limit=${Number(a.limit) || 20}${a.status ? `&status=${a.status}` : ''}`,
     }),
@@ -120,7 +135,7 @@ const TOOLS: ToolDef[] = [
       },
       required: ['slug', 'name', 'subject'],
     },
-    request: a => ({ method: 'POST', path: '/api/templates', body: a }),
+    request: (a) => ({ method: 'POST', path: '/api/templates', body: a }),
   },
   {
     name: 'list_replies',
@@ -133,7 +148,7 @@ const TOOLS: ToolDef[] = [
         unread: { type: 'boolean', description: 'Only mail not yet read' },
       },
     },
-    request: a => ({
+    request: (a) => ({
       method: 'GET',
       path: `/api/replies?limit=${Number(a.limit) || 20}${a.unread ? '&unread=true' : ''}`,
     }),
@@ -147,7 +162,7 @@ const TOOLS: ToolDef[] = [
       properties: { id: str('Inbound mail id (inb_…) from list_replies') },
       required: ['id'],
     },
-    request: a => ({ method: 'GET', path: `/api/replies/${a.id}` }),
+    request: (a) => ({ method: 'GET', path: `/api/replies/${encodeURIComponent(String(a.id))}` }),
   },
   {
     name: 'get_reply_attachment',
@@ -161,9 +176,9 @@ const TOOLS: ToolDef[] = [
       },
       required: ['id', 'index'],
     },
-    request: a => ({
+    request: (a) => ({
       method: 'GET',
-      path: `/api/replies/${a.id}/attachments/${Number(a.index)}?format=base64`,
+      path: `/api/replies/${encodeURIComponent(String(a.id))}/attachments/${Number(a.index)}?format=base64`,
     }),
   },
   {
@@ -175,21 +190,31 @@ const TOOLS: ToolDef[] = [
       properties: { id: str('Any message id in the thread - outbound (msg_…) or inbound (inb_…)') },
       required: ['id'],
     },
-    request: a => ({ method: 'GET', path: `/api/conversations/${a.id}` }),
+    request: (a) => ({
+      method: 'GET',
+      path: `/api/conversations/${encodeURIComponent(String(a.id))}`,
+    }),
   },
   {
     name: 'reply_to',
     description:
-      'Reply to an inbound mail as the address that received it. The reply threads into the recipient\'s mail client (In-Reply-To) and is recorded in the email log. Plain text; suppressed senders are refused.',
+      "Reply to an inbound mail as the address that received it. The reply threads into the recipient's mail client (In-Reply-To) and is recorded in the email log. Plain text; suppressed senders are refused.",
     inputSchema: {
       type: 'object',
       properties: {
         id: str('Inbound mail id (inb_…) from list_replies'),
         text: str('Plain-text reply body'),
+        idempotency_key: str(
+          'Optional. Reuse the same key when retrying after a timeout, so the reply is sent only once'
+        ),
       },
       required: ['id', 'text'],
     },
-    request: a => ({ method: 'POST', path: `/api/replies/${a.id}/reply`, body: { text: a.text } }),
+    request: (a) => ({
+      method: 'POST',
+      path: `/api/replies/${encodeURIComponent(String(a.id))}/reply`,
+      body: { text: a.text, ...(a.idempotency_key ? { idempotency_key: a.idempotency_key } : {}) },
+    }),
   },
   {
     name: 'suppress_address',
@@ -200,7 +225,7 @@ const TOOLS: ToolDef[] = [
       properties: { address: str('Email address to suppress') },
       required: ['address'],
     },
-    request: a => ({ method: 'POST', path: '/api/suppressions', body: { address: a.address } }),
+    request: (a) => ({ method: 'POST', path: '/api/suppressions', body: { address: a.address } }),
   },
   {
     name: 'list_suppressions',
@@ -209,7 +234,7 @@ const TOOLS: ToolDef[] = [
       type: 'object',
       properties: { q: str('Optional search substring') },
     },
-    request: a => ({
+    request: (a) => ({
       method: 'GET',
       path: `/api/suppressions${a.q ? `?q=${encodeURIComponent(String(a.q))}` : ''}`,
     }),
@@ -253,7 +278,7 @@ export function mcpHandler(dispatch: Dispatch, version: () => string) {
       case 'tools/list':
         return c.json(
           rpcResult(id, {
-            tools: TOOLS.map(t => ({
+            tools: TOOLS.map((t) => ({
               name: t.name,
               description: t.description,
               inputSchema: t.inputSchema,
@@ -261,11 +286,11 @@ export function mcpHandler(dispatch: Dispatch, version: () => string) {
           })
         );
       case 'tools/call': {
-        const tool = TOOLS.find(t => t.name === params?.name);
+        const tool = TOOLS.find((t) => t.name === params?.name);
         if (!tool) return c.json(rpcError(id, -32602, `Unknown tool: ${String(params?.name)}`));
         const args = (params?.arguments ?? {}) as Record<string, unknown>;
         const required = (tool.inputSchema.required ?? []) as string[];
-        const missing = required.filter(k => args[k] === undefined || args[k] === '');
+        const missing = required.filter((k) => args[k] === undefined || args[k] === '');
         if (missing.length > 0) {
           return c.json(
             rpcResult(id, {
@@ -297,9 +322,7 @@ export function mcpHandler(dispatch: Dispatch, version: () => string) {
           c
         );
         const text = await res.text();
-        return c.json(
-          rpcResult(id, { content: [{ type: 'text', text }], isError: !res.ok })
-        );
+        return c.json(rpcResult(id, { content: [{ type: 'text', text }], isError: !res.ok }));
       }
       default:
         return c.json(rpcError(id, -32601, `Method not found: ${String(method)}`));

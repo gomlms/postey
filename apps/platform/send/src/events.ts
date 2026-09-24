@@ -99,14 +99,19 @@ async function matchMessage(
     if (byId) return byId;
   }
   if (ev.recipient && ev.subject) {
-    return env.DB.prepare(
-      `SELECT m.id, m.subject, m.from_email, m.tags_json FROM messages m
-       JOIN message_recipients r ON r.message_id = m.id
-       WHERE r.address = ? AND m.subject = ? AND m.created_at > ?
-       ORDER BY m.created_at DESC LIMIT 1`
-    )
-      .bind(ev.recipient.toLowerCase(), ev.subject, Date.now() - 72 * 3600 * 1000)
-      .first<MatchedMessage>();
+    // Only when unambiguous: a templated subject ("Your login code") sent
+    // to the same person twice must not land on the wrong message.
+    const rows = (
+      await env.DB.prepare(
+        `SELECT m.id, m.subject, m.from_email, m.tags_json FROM messages m
+         JOIN message_recipients r ON r.message_id = m.id
+         WHERE r.address = ? AND m.subject = ? AND m.created_at > ?
+         ORDER BY m.created_at DESC LIMIT 2`
+      )
+        .bind(ev.recipient.toLowerCase(), ev.subject, Date.now() - 72 * 3600 * 1000)
+        .all<MatchedMessage>()
+    ).results;
+    return rows.length === 1 ? rows[0] : null;
   }
   return null;
 }
@@ -231,11 +236,13 @@ async function rollUpMessageStatus(env: Bindings, messageId: string, now: number
       .all<{ status: string; n: number }>()
   ).results;
   const count = (s: string): number => rows.find((r) => r.status === s)?.n ?? 0;
-  const total = rows.reduce((sum, r) => sum + r.n, 0);
+  // Suppressed recipients were never sent to; they don't hold the message
+  // back from 'delivered'.
+  const total = rows.reduce((sum, r) => sum + r.n, 0) - count('suppressed');
   const delivered = count('delivered');
   const negative = count('bounced') + count('failed');
   let status: string | null = null;
-  if (delivered === total) status = 'delivered';
+  if (total > 0 && delivered === total) status = 'delivered';
   else if (delivered > 0 && negative > 0) status = 'partial';
   else if (negative > 0 && count('sent') === 0 && count('queued') === 0) {
     status = count('bounced') > 0 ? 'bounced' : 'failed';

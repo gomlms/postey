@@ -6,6 +6,29 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Fixed (correctness)
+
+- Reusing an Idempotency-Key with a different payload is refused with 409 invalid_idempotent_request, as Resend does. Before, it replayed or re-sent the first request under the new content's name.
+- Two retries of a failed message arriving at the same moment no longer both send. Recipients are rebuilt on retry, so someone suppressed since the first attempt doesn't hold the message in "queued" forever.
+- An email with some suppressed recipients now reaches "delivered" once everyone else has it. The suppressed ones used to hold it at "sent" forever.
+- When Cloudflare refuses a send to several recipients because one of them is on its suppression list, the API answers 422 and says no one received it. It used to answer 200.
+- Rate-limit, daily-limit and upstream errors no longer fire an email.failed webhook. The caller is expected to retry, so receivers used to see failed and then sent.
+- `?limit=-1` (or any non-number) on list endpoints no longer returns every row.
+- Replies from the API and MCP (reply_to) use the same delivery path as sends. They accept an Idempotency-Key (MCP: idempotency_key), so an agent retrying after a timeout sends once, and they respect domain-scoped suppressions.
+- Replies go to the sender's Reply-To when they set one. Contact forms and help desks send from noreply@ with the customer in Reply-To, and replies used to go to noreply@. This covers the dashboard, the API and MCP.
+- A follow-up to earlier received mail, or a reply-all, now joins that conversation instead of starting a new one.
+- Mail to support+billing@ lands in support@ when there's no exact support+billing@ address.
+- A sending server that redelivers the same message (same Message-ID) no longer creates a duplicate in the inbox.
+- A forged X-Postey-Probe header no longer makes real mail vanish. Only Postey's own recent test emails are dropped.
+- Delivery events that arrive without Cloudflare's message ID are matched on recipient and subject only when exactly one email fits, so a templated subject can't land on the wrong message.
+- Form errors in the dashboard read like "slug: use lowercase letters, numbers and hyphens" instead of "[object Object]".
+- Attachments with non-ASCII names (简历.pdf) download. They used to fail with an error.
+- Opening the Inbox no longer marks the newest conversation read by itself. Mail is marked read when you open it.
+- The Inbox can load older conversations, and long threads show their newest 50 messages instead of their first 50.
+- The email log no longer skips emails sent in the same millisecond at a page boundary. While you're paging back through older emails, it stops refreshing every loaded page every 15 seconds.
+- Two setup checks running at once can no longer both send the verification or test email.
+- Turning receiving off on a large inbox deletes files in batches and never removes a message row before its files are gone.
+
 ### Changed
 
 - Faster lookups as your history grows. Seven new indexes cover queries that used to scan whole tables: matching delivery events to their email, the suppression check on every send, threading replies, the inbox list, and the Overview's in-flight count. The update applies them automatically.

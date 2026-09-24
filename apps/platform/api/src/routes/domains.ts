@@ -3,7 +3,7 @@
  *  capabilities on and off. */
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { zValidator } from '@hono/zod-validator';
+import { validate } from '../lib/validate';
 import { newId } from '@postey/shared';
 import { sendingDnsChecks, sendingDnsReady, zoneFacts } from '../lib/dns';
 import { advance, DOMAIN_SELECT, toView, type DomainView } from '../lib/domain-setup';
@@ -96,7 +96,7 @@ app.get('/domains/inspect', async (c) => {
   });
 });
 
-app.post('/domains', zValidator('json', z.object({ name: domainName })), async (c) => {
+app.post('/domains', validate('json', z.object({ name: domainName })), async (c) => {
   const body = c.req.valid('json');
   const name = body.name.toLowerCase();
   const id = newId('dom');
@@ -254,7 +254,7 @@ app.post('/domains/:id/activate', async (c) => {
 
 app.put(
   '/domains/:id',
-  zValidator('json', z.object({ default_from: z.string().max(320).nullable() })),
+  validate('json', z.object({ default_from: z.string().max(320).nullable() })),
   async (c) => {
     const { meta } = await c.env.DB.prepare('UPDATE domains SET default_from = ? WHERE id = ?')
       .bind(c.req.valid('json').default_from, c.req.param('id'))
@@ -297,7 +297,12 @@ app.delete('/domains/:id', async (c) => {
     ).bind(Date.now(), id),
     c.env.DB.prepare('UPDATE templates SET domain_id = NULL WHERE domain_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM suppressions WHERE domain_id = ?').bind(id),
-    c.env.DB.prepare('DELETE FROM settings WHERE key IN (?, ?)').bind(verifyKey(id), probeKey(id)),
+    c.env.DB.prepare('DELETE FROM settings WHERE key IN (?, ?, ?, ?)').bind(
+      verifyKey(id),
+      probeKey(id),
+      `lease:verify:${id}`,
+      `lease:probe:${id}`
+    ),
     c.env.DB.prepare('DELETE FROM domains WHERE id = ?').bind(id),
   ]);
   return c.json({ data: { ok: true } });

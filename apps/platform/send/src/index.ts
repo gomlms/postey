@@ -21,6 +21,8 @@ import {
   toList,
   type SendEmailInput,
   type StoredAttachment,
+  pageLimit,
+  contentDisposition,
 } from '@postey/shared';
 import type { Bindings } from './types';
 import { deliverNow } from './deliver';
@@ -144,18 +146,56 @@ async function handleSend(c: AppCtx): Promise<Response> {
     return c.json({ error: 'scheduled_at is not supported: emails send immediately' }, 422);
   }
 
+  /* Attachments: decode and size-check everything before anything is
+   * stored, so a 422 or an idempotency race never leaves R2 objects behind.
+   * Total decoded size ≤ 4 MiB. */
+  const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+  const decoded: { bytes: Uint8Array; a: NonNullable<SendEmailInput['attachments']>[number] }[] =
+    [];
+  if (input.attachments?.length) {
+    let total = 0;
+    for (let i = 0; i < input.attachments.length; i++) {
+      const a = input.attachments[i];
+      let bytes: Uint8Array;
+      try {
+        bytes = base64ToBytes(a.content);
+      } catch {
+        return c.json({ error: `attachments[${i}].content is not valid base64` }, 422);
+      }
+      total += bytes.length;
+      if (total > MAX_ATTACHMENT_BYTES) {
+        return c.json({ error: 'Attachments exceed the 4 MiB total limit' }, 422);
+      }
+      decoded.push({ bytes, a });
+    }
+  }
+
   /* Idempotency: header wins over body. A previously FAILED message is
    * re-attempted under its original id (the whole point of retrying after a
-   * 429/502); any other status replays the original acceptance. */
+   * 429/502); any other status replays the original acceptance. The key must
+   * come with the same payload: a different one is refused, like Resend. */
   const idem = c.req.header('idempotency-key') ?? input.idempotency_key ?? null;
+  const requestHash = idem
+    ? await sha256Hex(JSON.stringify({ ...input, idempotency_key: undefined }))
+    : null;
   let retryOfFailed = false;
   let existingId: string | null = null;
   if (idem) {
     const existing = await c.env.DB.prepare(
-      'SELECT id, status FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
+      'SELECT id, status, request_hash FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
     )
       .bind(key.id, idem)
-      .first<{ id: string; status: string }>();
+      .first<{ id: string; status: string; request_hash: string | null }>();
+    if (existing?.request_hash && existing.request_hash !== requestHash) {
+      return c.json(
+        {
+          error:
+            'This Idempotency-Key was already used with a different request. Use a new key for a different email.',
+          code: 'invalid_idempotent_request',
+        },
+        409
+      );
+    }
     if (existing && existing.status !== 'failed') return c.json({ id: existing.id });
     if (existing) {
       existingId = existing.id;
@@ -181,70 +221,26 @@ async function handleSend(c: AppCtx): Promise<Response> {
   const now = Date.now();
   const status = live.length === 0 ? 'suppressed' : 'sending';
   const bodyKey = `bodies/${id}.json`;
-
-  /* Attachments: decode base64, store binary under the message's R2 prefix
-   * (for the email log), keep the bytes in memory for the inline send.
-   * Total decoded size ≤ 4 MiB. */
-  const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
-  const attachments: StoredAttachment[] = [];
-  const attachmentBinaries: NonNullable<Parameters<typeof deliverNow>[2]['attachments']> = [];
-  if (input.attachments?.length) {
-    let total = 0;
-    for (let i = 0; i < input.attachments.length; i++) {
-      const a = input.attachments[i];
-      let bytes: Uint8Array;
-      try {
-        bytes = base64ToBytes(a.content);
-      } catch {
-        return c.json({ error: `attachments[${i}].content is not valid base64` }, 422);
-      }
-      total += bytes.length;
-      if (total > MAX_ATTACHMENT_BYTES) {
-        return c.json({ error: 'Attachments exceed the 4 MiB total limit' }, 422);
-      }
-      const key = `bodies/${id}/att/${i}`;
-      await c.env.BODIES.put(key, bytes as unknown as ArrayBuffer);
-      const type = a.content_type ?? 'application/octet-stream';
-      const disposition = a.disposition ?? 'attachment';
-      attachments.push({
-        key,
-        filename: a.filename,
-        type,
-        disposition,
-        content_id: a.content_id ?? null,
-        size: bytes.length,
-      });
-      attachmentBinaries.push({
-        content: bytes.buffer.slice(
-          bytes.byteOffset,
-          bytes.byteOffset + bytes.byteLength
-        ) as ArrayBuffer,
-        filename: a.filename,
-        type,
-        disposition,
-        ...(a.content_id ? { contentId: a.content_id } : {}),
-      });
-    }
-  }
-
-  await c.env.BODIES.put(
-    bodyKey,
-    JSON.stringify({
-      html: html ?? null,
-      text: text ?? null,
-      ...(attachments.length ? { attachments } : {}),
-    })
+  const recipientRows = addresses.map((addr) =>
+    c.env.DB.prepare(
+      'INSERT INTO message_recipients (message_id, address, kind, status, updated_at) VALUES (?, ?, ?, ?, ?)'
+    ).bind(id, addr, kinds.get(addr)!, suppressed.has(addr) ? 'suppressed' : 'queued', now)
   );
 
   if (retryOfFailed) {
-    /* Re-attempt of a failed message: reset the existing row in place. */
+    /* Re-attempt of a failed message. Claim it first: of two concurrent
+     * retries only one flips 'failed' → 'sending', and only that one sends. */
+    const claim = await c.env.DB.prepare(
+      "UPDATE messages SET status = ?, error_code = NULL, error_message = NULL, completed_at = NULL, attempts = attempts + 1 WHERE id = ? AND status = 'failed'"
+    )
+      .bind(status, id)
+      .run();
+    if (!claim.meta.changes) return c.json({ id });
+    // Recipients are rebuilt: someone suppressed since the first attempt
+    // must not sit in 'queued' forever.
     await c.env.DB.batch([
-      c.env.DB.prepare(
-        'UPDATE messages SET status = ?, error_code = NULL, error_message = NULL, completed_at = NULL, attempts = attempts + 1 WHERE id = ?'
-      ).bind(status, id),
-      c.env.DB.prepare(
-        "UPDATE message_recipients SET status = 'queued', error = NULL, updated_at = ? WHERE message_id = ? AND status != 'suppressed'"
-      ).bind(now, id),
+      c.env.DB.prepare('DELETE FROM message_recipients WHERE message_id = ?').bind(id),
+      ...recipientRows,
       c.env.DB.prepare(
         'INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, ?, ?, ?)'
       ).bind(newId('evt'), id, 'queued', JSON.stringify({ retry: true }), now),
@@ -253,9 +249,9 @@ async function handleSend(c: AppCtx): Promise<Response> {
     const statements = [
       c.env.DB.prepare(
         `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, cc_json, bcc_json,
-           reply_to, subject, body_r2_key, headers_json, template_id, tags_json, idempotency_key, status,
-           scheduled_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           reply_to, subject, body_r2_key, headers_json, template_id, tags_json, idempotency_key, request_hash,
+           status, scheduled_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         id,
         id,
@@ -273,15 +269,12 @@ async function handleSend(c: AppCtx): Promise<Response> {
         input.template_id ?? null,
         input.tags ? JSON.stringify(input.tags) : null,
         idem,
+        requestHash,
         status,
         null,
         now
       ),
-      ...addresses.map((addr) =>
-        c.env.DB.prepare(
-          'INSERT INTO message_recipients (message_id, address, kind, status, updated_at) VALUES (?, ?, ?, ?, ?)'
-        ).bind(id, addr, kinds.get(addr)!, suppressed.has(addr) ? 'suppressed' : 'queued', now)
-      ),
+      ...recipientRows,
       c.env.DB.prepare(
         'INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, ?, ?, ?)'
       ).bind(
@@ -306,6 +299,59 @@ async function handleSend(c: AppCtx): Promise<Response> {
       }
       throw err;
     }
+  }
+
+  /* Store the body and attachments (for the email log) now that this
+   * request owns the row. If storage fails the row is marked failed, so the
+   * caller's retry re-attempts it instead of replaying a phantom success. */
+  const attachments: StoredAttachment[] = [];
+  const attachmentBinaries: NonNullable<Parameters<typeof deliverNow>[2]['attachments']> = [];
+  for (const [i, { bytes, a }] of decoded.entries()) {
+    const type = a.content_type ?? 'application/octet-stream';
+    const disposition = a.disposition ?? 'attachment';
+    attachments.push({
+      key: `bodies/${id}/att/${i}`,
+      filename: a.filename,
+      type,
+      disposition,
+      content_id: a.content_id ?? null,
+      size: bytes.length,
+    });
+    attachmentBinaries.push({
+      content: (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : bytes.slice().buffer) as ArrayBuffer,
+      filename: a.filename,
+      type,
+      disposition,
+      ...(a.content_id ? { contentId: a.content_id } : {}),
+    });
+  }
+  try {
+    await Promise.all([
+      ...decoded.map(({ bytes }, i) =>
+        c.env.BODIES.put(`bodies/${id}/att/${i}`, bytes as unknown as ArrayBuffer)
+      ),
+      c.env.BODIES.put(
+        bodyKey,
+        JSON.stringify({
+          html: html ?? null,
+          text: text ?? null,
+          ...(attachments.length ? { attachments } : {}),
+        })
+      ),
+    ]);
+  } catch (err) {
+    console.error(`send ${id}: storing the body failed`, err);
+    await c.env.DB.prepare(
+      "UPDATE messages SET status = 'failed', error_code = 'E_STORAGE', error_message = 'Could not store the message body - retry', completed_at = ? WHERE id = ?"
+    )
+      .bind(Date.now(), id)
+      .run();
+    return c.json(
+      { id, error: 'Could not store the message body - retry', code: 'E_STORAGE' },
+      502
+    );
   }
 
   if (live.length === 0) return c.json({ id }, 200);
@@ -372,7 +418,7 @@ async function getEmail(c: AppCtx): Promise<Response> {
 
 async function listEmails(c: AppCtx): Promise<Response> {
   const key = c.get('apiKey');
-  const limit = Math.min(Number(c.req.query('limit') ?? 20), 50);
+  const limit = pageLimit(c.req.query('limit'), 20, 50);
   const status = c.req.query('status');
   const where: string[] = [];
   const binds: unknown[] = [];
@@ -404,7 +450,7 @@ app.get('/emails/:id', getEmail);
 
 async function listReplies(c: AppCtx): Promise<Response> {
   const key = c.get('apiKey');
-  const limit = Math.min(Number(c.req.query('limit') ?? 20), 50);
+  const limit = pageLimit(c.req.query('limit'), 20, 50);
   const unreadOnly = c.req.query('unread') === 'true';
   const where: string[] = [];
   const binds: unknown[] = [];
@@ -540,7 +586,7 @@ async function getReplyAttachment(c: AppCtx): Promise<Response> {
   return new Response(file.body, {
     headers: {
       'Content-Type': manifest.type || 'application/octet-stream',
-      'Content-Disposition': `attachment; filename="${manifest.filename.replaceAll('"', '')}"`,
+      'Content-Disposition': contentDisposition('attachment', manifest.filename),
       'Cache-Control': 'private, max-age=300',
       'X-Content-Type-Options': 'nosniff',
     },
@@ -596,20 +642,20 @@ async function getConversation(c: AppCtx): Promise<Response> {
     await c.env.DB.prepare(
       `SELECT id, domain_id, from_email, from_name, to_json, subject, status, body_r2_key,
               in_reply_to_inbox_id, created_at, sent_at
-       FROM messages WHERE thread_id = ? ORDER BY created_at LIMIT ?`
+       FROM messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?`
     )
       .bind(threadId, CONVERSATION_CAP)
       .all<Record<string, unknown>>()
-  ).results;
+  ).results.reverse(); // the newest ones, oldest first
   const inbound = (
     await c.env.DB.prepare(
-      `SELECT id, domain_id, from_email, from_name, to_email, subject, body_r2_key,
+      `SELECT id, domain_id, from_email, from_name, reply_to_email, to_email, subject, body_r2_key,
               reply_to_message_id, read_at, created_at
-       FROM inbox_messages WHERE thread_id = ? ORDER BY created_at LIMIT ?`
+       FROM inbox_messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?`
     )
       .bind(threadId, CONVERSATION_CAP)
       .all<Record<string, unknown>>()
-  ).results;
+  ).results.reverse(); // the newest ones, oldest first
 
   if (outbound.length + inbound.length === 0) return c.json({ error: 'Not found' }, 404);
   if (key.domain_id && [...outbound, ...inbound].some((r) => r.domain_id !== key.domain_id)) {
@@ -685,13 +731,17 @@ async function getConversation(c: AppCtx): Promise<Response> {
  *  composer: threaded via In-Reply-To, recorded in the outbound log. */
 async function replyToInbound(c: AppCtx): Promise<Response> {
   const key = c.get('apiKey');
-  const input = (await c.req.json().catch(() => null)) as { text?: string } | null;
+  const input = (await c.req.json().catch(() => null)) as {
+    text?: string;
+    idempotency_key?: string;
+  } | null;
   const text = input?.text?.trim();
   if (!text) return c.json({ error: 'text is required' }, 422);
   if (text.length > 500_000) return c.json({ error: 'Reply too large' }, 422);
 
   const inbound = await c.env.DB.prepare(
-    `SELECT m.id, m.thread_id, m.domain_id, m.from_email, m.subject, m.message_id_header, m.references_header,
+    `SELECT m.id, m.thread_id, m.domain_id, m.from_email, m.reply_to_email, m.subject,
+            m.message_id_header, m.references_header,
             p.provider_message_id AS parent_provider_message_id,
             a.local_part, d.name AS domain_name, d.status AS domain_status
      FROM inbox_messages m
@@ -706,6 +756,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
       thread_id: string | null;
       domain_id: string;
       from_email: string;
+      reply_to_email: string | null;
       subject: string;
       message_id_header: string | null;
       references_header: string | null;
@@ -721,103 +772,136 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
   if (inbound.domain_status !== 'active') {
     return c.json({ error: `${inbound.domain_name} is not active` }, 409);
   }
+  // Contact forms and help desks send from noreply@ with the person in
+  // Reply-To; the reply goes to them.
+  const recipient = inbound.reply_to_email ?? inbound.from_email;
   const suppressedRow = await c.env.DB.prepare(
-    'SELECT 1 FROM suppressions WHERE address = ? LIMIT 1'
+    'SELECT 1 FROM suppressions WHERE address = ? AND (domain_id IS NULL OR domain_id = ?) LIMIT 1'
   )
-    .bind(inbound.from_email)
+    .bind(recipient, inbound.domain_id)
     .first();
   if (suppressedRow) {
-    return c.json({ error: `${inbound.from_email} is on the suppression list` }, 409);
+    return c.json({ error: `${recipient} is on the suppression list` }, 409);
+  }
+
+  /* Idempotency, same contract as POST /emails: an agent retrying after a
+   * timeout must not send the reply twice. */
+  const idem = c.req.header('idempotency-key') ?? input?.idempotency_key ?? null;
+  const requestHash = idem ? await sha256Hex(JSON.stringify({ reply_to: inbound.id, text })) : null;
+  let id = newId('msg');
+  let retry = false;
+  if (idem) {
+    const existing = await c.env.DB.prepare(
+      'SELECT id, status, request_hash FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
+    )
+      .bind(key.id, idem)
+      .first<{ id: string; status: string; request_hash: string | null }>();
+    if (existing?.request_hash && existing.request_hash !== requestHash) {
+      return c.json(
+        {
+          error: 'This Idempotency-Key was already used with a different request.',
+          code: 'invalid_idempotent_request',
+        },
+        409
+      );
+    }
+    if (existing && existing.status !== 'failed') return c.json({ data: { id: existing.id } });
+    if (existing) {
+      const claim = await c.env.DB.prepare(
+        "UPDATE messages SET status = 'sending', error_code = NULL, error_message = NULL, completed_at = NULL, attempts = attempts + 1 WHERE id = ? AND status = 'failed'"
+      )
+        .bind(existing.id)
+        .run();
+      if (!claim.meta.changes) return c.json({ data: { id: existing.id } });
+      await c.env.DB.prepare(
+        "UPDATE message_recipients SET status = 'queued', error = NULL, updated_at = ? WHERE message_id = ?"
+      )
+        .bind(Date.now(), existing.id)
+        .run();
+      id = existing.id;
+      retry = true;
+    }
   }
 
   const fromEmail = `${inbound.local_part}@${inbound.domain_name}`;
   const subject = /^re:/i.test(inbound.subject) ? inbound.subject : `Re: ${inbound.subject}`;
   const threadHeaders = replyThreadHeaders(inbound);
-  const id = newId('msg');
   const now = Date.now();
   const escapeHtml = (s: string): string =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const html = `<div style="font-family:-apple-system,Segoe UI,sans-serif;font-size:14px;line-height:1.6;white-space:pre-wrap">${escapeHtml(text)}</div>`;
   const bodyKey = `bodies/${id}.json`;
+
+  if (!retry) {
+    try {
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, to_json, reply_to, subject,
+             body_r2_key, status, in_reply_to_inbox_id, idempotency_key, request_hash, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?, ?)`
+        ).bind(
+          id,
+          inbound.thread_id ?? inbound.id,
+          inbound.domain_id,
+          key.id,
+          fromEmail,
+          JSON.stringify([recipient]),
+          fromEmail,
+          subject,
+          bodyKey,
+          inbound.id,
+          idem,
+          requestHash,
+          now
+        ),
+        c.env.DB.prepare(
+          "INSERT INTO message_recipients (message_id, address, kind, status, updated_at) VALUES (?, ?, 'to', 'queued', ?)"
+        ).bind(id, recipient, now),
+        c.env.DB.prepare(
+          "INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, 'queued', ?, ?)"
+        ).bind(newId('evt'), id, JSON.stringify({ reply_to: inbound.id }), now),
+      ]);
+    } catch (err) {
+      // Two identical retries raced; the other one owns the send.
+      if (idem && err instanceof Error && /UNIQUE/i.test(err.message)) {
+        const other = await c.env.DB.prepare(
+          'SELECT id FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
+        )
+          .bind(key.id, idem)
+          .first<{ id: string }>();
+        if (other) return c.json({ data: { id: other.id } });
+      }
+      throw err;
+    }
+  }
   await c.env.BODIES.put(bodyKey, JSON.stringify({ html, text }));
 
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, to_json, reply_to, subject,
-         body_r2_key, status, in_reply_to_inbox_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?)`
-    ).bind(
-      id,
-      inbound.thread_id ?? inbound.id,
-      inbound.domain_id,
-      key.id,
-      fromEmail,
-      JSON.stringify([inbound.from_email]),
-      fromEmail,
-      subject,
-      bodyKey,
-      inbound.id,
-      now
-    ),
-    c.env.DB.prepare(
-      "INSERT INTO message_recipients (message_id, address, kind, status, updated_at) VALUES (?, ?, 'to', 'queued', ?)"
-    ).bind(id, inbound.from_email, now),
-    c.env.DB.prepare(
-      "INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, 'queued', ?, ?)"
-    ).bind(newId('evt'), id, JSON.stringify({ reply_to: inbound.id }), now),
-  ]);
-
-  let response: { messageId?: string } | undefined;
-  try {
-    response = await c.env.EMAIL.send({
-      to: [inbound.from_email],
-      from: fromEmail,
-      subject,
-      html,
-      text,
-      ...(threadHeaders ? { headers: threadHeaders } : {}),
-    });
-  } catch (raw) {
-    return replyFailed(c, id, raw);
+  /* The same delivery path as POST /emails: webhooks, quota handling, and
+   * the rule that an accepted send is never reported as failed. */
+  const outcome = await deliverNow(c.env, c.executionCtx, {
+    id,
+    domainId: inbound.domain_id,
+    fromEmail,
+    fromName: null,
+    replyTo: null,
+    subject,
+    headers: threadHeaders ?? null,
+    tagsJson: null,
+    lists: { to: [recipient], cc: [], bcc: [] },
+    html,
+    text,
+  });
+  if (outcome.kind === 'error') {
+    if (outcome.retryAfter) c.header('Retry-After', String(outcome.retryAfter));
+    return c.json(
+      { error: `${outcome.code}: ${outcome.message}`, code: outcome.code },
+      outcome.http
+    );
   }
-  // Accepted by Cloudflare: a bookkeeping error must not come back as a
-  // failure, or the caller retries and the reply goes out twice.
-  const done = Date.now();
-  try {
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        "UPDATE messages SET status = 'sent', provider_message_id = ?, sent_at = ?, completed_at = ? WHERE id = ?"
-      ).bind(response?.messageId ?? null, done, done, id),
-      c.env.DB.prepare(
-        "UPDATE message_recipients SET status = 'sent', updated_at = ? WHERE message_id = ?"
-      ).bind(done, id),
-      c.env.DB.prepare(
-        "INSERT INTO message_events (id, message_id, event, meta_json, created_at) VALUES (?, ?, 'sent', NULL, ?)"
-      ).bind(newId('evt'), id, done),
-      c.env.DB.prepare(
-        'INSERT INTO quota_usage (day, sent) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET sent = sent + 1'
-      ).bind(new Date().toISOString().slice(0, 10)),
-    ]);
-  } catch (err) {
-    console.error(`reply ${id}: accepted by Cloudflare, recording failed`, err);
+  if (outcome.kind === 'suppressed') {
+    return c.json({ error: `${recipient} is on Cloudflare's suppression list` }, 409);
   }
   return c.json({ data: { id } });
-}
-
-/** A reply Cloudflare refused: record it and answer with the error. */
-async function replyFailed(c: AppCtx, id: string, raw: unknown): Promise<Response> {
-  const err = raw as Error & { code?: string };
-  const code = err.code ?? 'E_UNKNOWN';
-  const done = Date.now();
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      "UPDATE messages SET status = 'failed', error_code = ?, error_message = ?, completed_at = ? WHERE id = ?"
-    ).bind(code, (err.message ?? '').slice(0, 500), done, id),
-    c.env.DB.prepare(
-      "UPDATE message_recipients SET status = 'failed', error = ?, updated_at = ? WHERE message_id = ?"
-    ).bind(code, done, id),
-  ]);
-  return c.json({ error: `${code}: ${err.message ?? 'send failed'}` }, 502);
 }
 
 app.get('/api/replies', listReplies);

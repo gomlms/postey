@@ -120,6 +120,24 @@ export function toView(r: Row): DomainView {
   return v;
 }
 
+/**
+ * A short lease: true for exactly one caller per `key` within `ms`. The
+ * list load and the domain page's poll can advance the same domain at the
+ * same moment; without this both would send the verification or test
+ * email.
+ */
+async function claimLease(env: Bindings, key: string, ms: number): Promise<boolean> {
+  const now = Date.now();
+  const res = await env.DB.prepare(
+    `INSERT INTO settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value
+     WHERE CAST(settings.value AS INTEGER) < ?`
+  )
+    .bind(`lease:${key}`, String(now), now - ms)
+    .run();
+  return Boolean(res.meta.changes);
+}
+
 async function eventsSeen(env: Bindings, domainId: string): Promise<boolean> {
   const row = await env.DB.prepare(
     `SELECT 1 AS ok FROM messages
@@ -147,7 +165,7 @@ export async function advance(
     v.dns_ready = ready;
     const last = v.verify;
     const cooling = last !== null && !last.ok && now - last.at < VERIFY_RETRY_MS;
-    if (ready && opts.userEmail && !cooling) {
+    if (ready && opts.userEmail && !cooling && (await claimLease(env, `verify:${v.id}`, 60_000))) {
       const result = await verifySendingByMail(env, { id: v.id, name: v.name }, opts.userEmail);
       v.verify = result;
       if (result.ok) {
@@ -172,7 +190,7 @@ export async function advance(
     const due =
       r.test.sent_at === null ||
       (r.test.auto < AUTO_PROBES && now - r.test.sent_at > AUTO_PROBE_EVERY_MS);
-    if (v.status === 'active' && r.mx && due) {
+    if (v.status === 'active' && r.mx && due && (await claimLease(env, `probe:${v.id}`, 60_000))) {
       const sent = await sendProbe(env, { id: v.id, name: v.name }, { auto: true, prev: r.test });
       if (sent.ok) r.test = sent.probe;
     }
