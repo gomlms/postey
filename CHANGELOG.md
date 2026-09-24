@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.52 - 2026-09-24
+
 ### Changed
 
 - Faster lookups as your history grows. Seven new indexes cover queries that used to scan whole tables: matching delivery events to their email, the suppression check on every send, threading replies, the inbox list, and the Overview's in-flight count. The update applies them automatically.
