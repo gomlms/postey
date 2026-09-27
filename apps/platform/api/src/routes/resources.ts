@@ -248,11 +248,25 @@ const webhookEvents = z
   .min(1)
   .max(20);
 
+/* The list carries only the start of each signing secret; the full value
+ * is fetched when someone reveals or copies it, so it isn't sitting in the
+ * browser's memory for every endpoint all session. */
 app.get('/webhooks', async (c) => {
   const rows = await c.env.DB.prepare(
-    'SELECT id, url, secret, events_json, enabled, created_at FROM webhooks ORDER BY created_at'
+    `SELECT id, url, substr(secret, 1, 10) AS secret_prefix, events_json, enabled, created_at
+     FROM webhooks ORDER BY created_at`
   ).all();
   return c.json({ data: rows.results });
+});
+
+app.get('/webhooks/:id/secret', async (c) => {
+  const row = await c.env.DB.prepare('SELECT secret FROM webhooks WHERE id = ?')
+    .bind(c.req.param('id'))
+    .first<{ secret: string }>();
+  if (!row) return c.json({ error: 'Not found' }, 404);
+  // Never cached: the response holds a credential.
+  c.header('Cache-Control', 'no-store');
+  return c.json({ data: { secret: row.secret } });
 });
 
 app.post(

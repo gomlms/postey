@@ -125,14 +125,21 @@ async function sendRecorded(
     const err = raw as Error & { code?: string };
     const code = err.code ?? 'E_UNKNOWN';
     const done = Date.now();
-    await env.DB.batch([
-      env.DB.prepare(
-        "UPDATE messages SET status = 'failed', error_code = ?, error_message = ?, completed_at = ? WHERE id = ?"
-      ).bind(code, (err.message ?? '').slice(0, 500), done, id),
-      env.DB.prepare(
-        "UPDATE message_recipients SET status = 'failed', error = ?, updated_at = ? WHERE message_id = ?"
-      ).bind(code, done, id),
-    ]);
+    const settle = (): Promise<unknown> =>
+      env.DB.batch([
+        env.DB.prepare(
+          "UPDATE messages SET status = 'failed', error_code = ?, error_message = ?, completed_at = ? WHERE id = ?"
+        ).bind(code, (err.message ?? '').slice(0, 500), done, id),
+        env.DB.prepare(
+          "UPDATE message_recipients SET status = 'failed', error = ?, updated_at = ? WHERE message_id = ?"
+        ).bind(code, done, id),
+      ]);
+    // Nothing was sent: the row must not stay in 'sending'. One retry, then
+    // the nightly sweep is the backstop.
+    await settle().catch(async () => {
+      await new Promise((r) => setTimeout(r, 500));
+      await settle().catch((again) => console.error(`message ${id}: settling failed twice`, again));
+    });
     return { ok: false, error: `${code}: ${err.message ?? 'send failed'}` };
   }
   const done = Date.now();
@@ -156,6 +163,39 @@ async function sendRecorded(
   }
   return { ok: true };
 }
+
+/** Runs the send so it finishes even if the request is cancelled (a
+ *  closed tab): its row is always settled, never left in 'sending'. */
+function sendSettled(
+  c: { executionCtx: { waitUntil(p: Promise<unknown>): void } },
+  env: Bindings,
+  id: string,
+  mail: Parameters<NonNullable<Bindings['EMAIL']>['send']>[0]
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const sending = sendRecorded(env, id, mail);
+  c.executionCtx.waitUntil(sending);
+  return sending;
+}
+
+/* Dashboard sends carry a key per attempt, so a double click or a retried
+ * request sends once. A failed attempt doesn't count: trying again sends. */
+const attemptKey = z.string().min(8).max(100).optional();
+const PRIOR_ATTEMPT = `SELECT id, status FROM messages
+  WHERE api_key_id IS NULL AND idempotency_key = ? AND status != 'failed' LIMIT 1`;
+/** Only when no unfinished attempt with the key exists - checked in the
+ *  insert itself, so two requests at once can't both get in. */
+const UNLESS_ATTEMPTED = `WHERE ? IS NULL OR NOT EXISTS (
+  SELECT 1 FROM messages WHERE api_key_id IS NULL AND idempotency_key = ? AND status != 'failed')`;
+const replayAttempt = (prior: { id: string; status: string }) =>
+  prior.status === 'sending'
+    ? {
+        body: {
+          error: 'This message is already being sent.',
+          code: 'concurrent_idempotent_requests',
+        },
+        status: 409 as const,
+      }
+    : { body: { data: { id: prior.id } }, status: 200 as const };
 
 /* ── messages ────────────────────────────────────────────────────── */
 
@@ -713,6 +753,7 @@ app.post(
         .refine((v) => !/[\r\n\0]/.test(v), 'must not contain line breaks'),
       text: z.string().min(1).max(500_000),
       attachments: attachmentsInput,
+      idempotency_key: attemptKey,
     })
   ),
   async (c) => {
@@ -748,6 +789,17 @@ app.post(
     const files = decodeAttachments(input.attachments);
     if ('error' in files) return c.json({ error: files.error }, 422);
 
+    const key = input.idempotency_key ?? null;
+    if (key) {
+      const prior = await c.env.DB.prepare(PRIOR_ATTEMPT)
+        .bind(key)
+        .first<{ id: string; status: string }>();
+      if (prior) {
+        const r = replayAttempt(prior);
+        return c.json(r.body, r.status);
+      }
+    }
+
     const fromEmail = `${address.local_part}@${address.domain_name}`;
     const id = newId('msg');
     const now = Date.now();
@@ -766,12 +818,12 @@ app.post(
       })
     );
 
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
-           subject, body_r2_key, status, created_at)
-         VALUES (?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?)`
-      ).bind(
+    const claimed = await c.env.DB.prepare(
+      `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
+         subject, body_r2_key, status, idempotency_key, created_at)
+       SELECT ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?, ? ${UNLESS_ATTEMPTED}`
+    )
+      .bind(
         id,
         id,
         address.d_id,
@@ -780,8 +832,24 @@ app.post(
         fromEmail,
         input.subject,
         bodyKey,
-        now
-      ),
+        key,
+        now,
+        key,
+        key
+      )
+      .run();
+    if (!claimed.meta.changes) {
+      // A concurrent attempt with the same key got in first.
+      await c.env.BODIES.delete([bodyKey, ...manifest.map((m) => m.key)]).catch(() => undefined);
+      const prior = await c.env.DB.prepare(PRIOR_ATTEMPT)
+        .bind(key)
+        .first<{ id: string; status: string }>();
+      const r = prior
+        ? replayAttempt(prior)
+        : { body: { error: 'Try again' }, status: 409 as const };
+      return c.json(r.body, r.status);
+    }
+    await c.env.DB.batch([
       ...recipients.map((r) =>
         c.env.DB.prepare(
           "INSERT INTO message_recipients (message_id, address, kind, status, updated_at) VALUES (?, ?, 'to', 'queued', ?)"
@@ -801,7 +869,7 @@ app.post(
       })
     );
 
-    const sent = await sendRecorded(c.env, id, {
+    const sent = await sendSettled(c, c.env, id, {
       to: recipients,
       from: fromEmail,
       subject: input.subject,
@@ -824,6 +892,7 @@ app.post(
       html: z.string().max(500_000).nullish(),
       text: z.string().max(500_000).nullish(),
       attachments: attachmentsInput,
+      idempotency_key: attemptKey,
     })
   ),
   async (c) => {
@@ -898,6 +967,16 @@ app.post(
         : null);
     const files = decodeAttachments(input.attachments);
     if ('error' in files) return c.json({ error: files.error }, 422);
+    const key = input.idempotency_key ?? null;
+    if (key) {
+      const prior = await c.env.DB.prepare(PRIOR_ATTEMPT)
+        .bind(key)
+        .first<{ id: string; status: string }>();
+      if (prior) {
+        const r = replayAttempt(prior);
+        return c.json(r.body, r.status);
+      }
+    }
     const manifest = await storeAttachments(c.env.BODIES, id, files);
     await c.env.BODIES.put(
       bodyKey,
@@ -908,12 +987,12 @@ app.post(
       })
     );
 
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
-           subject, body_r2_key, status, in_reply_to_inbox_id, created_at)
-         VALUES (?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?, ?)`
-      ).bind(
+    const claimed = await c.env.DB.prepare(
+      `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
+         subject, body_r2_key, status, in_reply_to_inbox_id, idempotency_key, created_at)
+       SELECT ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?, ?, ? ${UNLESS_ATTEMPTED}`
+    )
+      .bind(
         id,
         inbound.thread_id ?? inbound.id,
         inbound.d_id,
@@ -923,8 +1002,24 @@ app.post(
         subject,
         bodyKey,
         inbound.id,
-        now
-      ),
+        key,
+        now,
+        key,
+        key
+      )
+      .run();
+    if (!claimed.meta.changes) {
+      // A concurrent attempt with the same key got in first.
+      await c.env.BODIES.delete([bodyKey, ...manifest.map((m) => m.key)]).catch(() => undefined);
+      const prior = await c.env.DB.prepare(PRIOR_ATTEMPT)
+        .bind(key)
+        .first<{ id: string; status: string }>();
+      const r = prior
+        ? replayAttempt(prior)
+        : { body: { error: 'Try again' }, status: 409 as const };
+      return c.json(r.body, r.status);
+    }
+    await c.env.DB.batch([
       c.env.DB.prepare(
         "INSERT INTO message_recipients (message_id, address, kind, status, updated_at) VALUES (?, ?, 'to', 'queued', ?)"
       ).bind(id, recipient, now),
@@ -941,7 +1036,7 @@ app.post(
       })
     );
 
-    const sent = await sendRecorded(c.env, id, {
+    const sent = await sendSettled(c, c.env, id, {
       to: [recipient],
       from: fromEmail,
       subject,

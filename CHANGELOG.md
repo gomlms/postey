@@ -8,6 +8,12 @@ ships separately and is not listed here.
 
 ### Fixed
 
+- Sending from the Inbox can't send twice on a double click or a retried request: each email and reply carries a key, and a repeat returns the first send. A send whose tab closes mid-way still finishes and records its outcome instead of staying "sending".
+- Received mail joins a thread, and its reply webhook carries the `message_id` it answers, only when that send went out from the receiving domain and the mail comes from one of its recipients. Before, anyone holding a sent email's Message-ID could attach mail to that thread.
+- The webhooks page no longer loads every endpoint's signing secret: the list shows the start of each, and the full secret is fetched when you reveal or copy it.
+- Sending an email or creating an address and then moving to another page no longer pulls you back to the Inbox when it finishes.
+- The Inbox's Unread and Your turn counts show only when every conversation is loaded, so they can't read 0 while older unread mail waits on the next page.
+
 - Emails stuck in "sending" (their request stopped before Cloudflare's answer was recorded) are marked failed with `E_STUCK` overnight, so they leave the Overview's in-flight count and the log says what happened. They may have been sent, so a retry with the same Idempotency-Key answers 409 `outcome_unknown` instead of sending again; a delivery event that arrives later still sets the real status.
 - An email whose every recipient was rejected by Cloudflare now shows as rejected instead of staying "sent", and a send whose recording failed still picks up its delivery outcome.
 - Delivery events that fail every retry go to a dead-letter queue (`<instance>-events-dlq`) instead of being dropped, so a database outage no longer loses bounces and complaints. Takes effect with the next update from postey.app.

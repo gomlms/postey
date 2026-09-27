@@ -134,10 +134,33 @@ for (const f of migrations) {
   copyFileSync(path.join(migrationsDir, f), path.join(DIST, 'migrations', f));
 }
 
+/* SHA-256 of every worker bundle and migration, checked by the deploy
+ * engine before it uses them, plus the commit they were built from: a
+ * corrupted, half-uploaded or swapped file fails the deploy instead of
+ * reaching an instance. */
+const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+const checksums = {
+  ...Object.fromEntries(
+    ['api-worker.js', 'send-worker.js', 'inbound-worker.js'].map((w) => [w, sha256(path.join(DIST, w))])
+  ),
+  ...Object.fromEntries(
+    migrations.map((m) => [`migrations/${m}`, sha256(path.join(DIST, 'migrations', m))])
+  ),
+};
+const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).stdout.trim() || null;
+
 writeFileSync(
   path.join(DIST, 'manifest.json'),
   JSON.stringify(
-    { version: VERSION, engine: RELEASE_ENGINE, uploadedAt: new Date().toISOString(), assets, migrations },
+    {
+      version: VERSION,
+      engine: RELEASE_ENGINE,
+      uploadedAt: new Date().toISOString(),
+      commit,
+      assets,
+      migrations,
+      checksums,
+    },
     null,
     2
   )

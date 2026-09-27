@@ -129,7 +129,7 @@ export const Route = createFileRoute('/webhooks')({
 interface WebhookRow {
   id: string;
   url: string;
-  secret: string;
+  secret_prefix: string;
   events_json: string;
   enabled: number;
   created_at: number;
@@ -195,28 +195,52 @@ function DisabledBadge(): ReactElement {
   );
 }
 
-function SecretRow({ secret }: { secret: string }): ReactElement {
+/** The full secret is fetched on Reveal or Copy and held only while the
+ *  drawer is open - the endpoint list carries just its first characters. */
+function SecretRow({ id, prefix }: { id: string; prefix: string }): ReactElement {
+  const [secret, setSecret] = useState<string | null>(null);
   const [revealed, setRevealed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const { copied, copy } = useCopy();
+  const load = async (): Promise<string | null> => {
+    if (secret) return secret;
+    try {
+      const res = await api.get<{ secret: string }>(`/api/webhooks/${id}/secret`);
+      setSecret(res.secret);
+      setError(null);
+      return res.secret;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load the secret');
+      return null;
+    }
+  };
   const btn =
     'rounded-[7px] border border-line bg-card px-2.5 py-1 text-[11px] font-bold text-ink-soft transition hover:text-ink';
   return (
-    <div className="flex items-center gap-2 rounded-[10px] border border-line-soft bg-paper px-3 py-2">
-      <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-soft">
-        {revealed ? secret : `${secret.slice(0, 6)}${'•'.repeat(16)}`}
-      </code>
-      <button type="button" onClick={() => setRevealed((v) => !v)} className={btn}>
-        {revealed ? 'Hide' : 'Reveal'}
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          copy(secret);
-        }}
-        className={`${btn} ${copied ? 'border-accent/40 text-accent-deep' : ''}`}
-      >
-        {copied ? 'Copied ✓' : 'Copy'}
-      </button>
+    <div>
+      <div className="flex items-center gap-2 rounded-[10px] border border-line-soft bg-paper px-3 py-2">
+        <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-soft">
+          {revealed && secret ? secret : `${prefix.slice(0, 6)}${'•'.repeat(16)}`}
+        </code>
+        <button
+          type="button"
+          onClick={() => {
+            if (revealed) setRevealed(false);
+            else void load().then((s) => s && setRevealed(true));
+          }}
+          className={btn}
+        >
+          {revealed ? 'Hide' : 'Reveal'}
+        </button>
+        <button
+          type="button"
+          onClick={() => void load().then((s) => s && copy(s))}
+          className={`${btn} ${copied ? 'border-accent/40 text-accent-deep' : ''}`}
+        >
+          {copied ? 'Copied ✓' : 'Copy'}
+        </button>
+      </div>
+      {error && <p className="mt-1.5 text-[11px] font-semibold text-bad">{error}</p>}
     </div>
   );
 }
@@ -298,7 +322,7 @@ function WebhookDrawer({
         )}
         <ErrorNote error={test.error} />
         <DrawerSection title="Signing secret">
-          <SecretRow secret={h.secret} />
+          <SecretRow id={h.id} prefix={h.secret_prefix} />
           <p className="mt-2 text-[11px] leading-relaxed text-ink-soft">
             Every delivery carries <code className="font-mono text-[10.5px]">Postey-Timestamp</code>{' '}
             (Unix seconds) and <code className="font-mono text-[10.5px]">Postey-Signature-V2</code>:{' '}

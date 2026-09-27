@@ -274,6 +274,9 @@ async function loadArtifacts(releases: R2Bucket): Promise<DeployArtifacts> {
     prefix?: string;
     /** Deploy-engine version the release needs (see ENGINE_VERSION). */
     engine?: number;
+    /** SHA-256 per worker bundle and migration ("api-worker.js",
+     *  "migrations/0000_init.sql"). Releases before these have none. */
+    checksums?: Record<string, string>;
   };
   if ((manifest.engine ?? 1) > ENGINE_VERSION) {
     throw new ReleaseUnavailable(
@@ -287,22 +290,30 @@ async function loadArtifacts(releases: R2Bucket): Promise<DeployArtifacts> {
     if (!obj) throw new Error(`release artifact missing: ${key}`);
     return new Uint8Array(await obj.arrayBuffer());
   };
-  const text = async (key: string): Promise<string> => {
-    const obj = await releases.get(key);
-    if (!obj) throw new Error(`release artifact missing: ${key}`);
-    return obj.text();
+  /** A release file whose bytes don't match the manifest never deploys. */
+  const verified = async (name: string): Promise<Uint8Array> => {
+    const data = await bytes(`${base}${name}`);
+    const want = manifest.checksums?.[name];
+    if (want) {
+      const digest = await crypto.subtle.digest('SHA-256', data);
+      const got = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      if (got !== want) {
+        throw new Error(`release v${manifest.version}: ${name} does not match its checksum`);
+      }
+    }
+    return data;
   };
   return {
-    apiWorker: () => bytes(`${base}api-worker.js`),
-    sendWorker: () => bytes(`${base}send-worker.js`),
-    inboundWorker: () => bytes(`${base}inbound-worker.js`),
+    apiWorker: () => verified('api-worker.js'),
+    sendWorker: () => verified('send-worker.js'),
+    inboundWorker: () => verified('inbound-worker.js'),
     webAssets: manifest.assets.map((a) => ({
       ...a,
       getContent: () => bytes(`current/assets/${a.hash}`),
     })),
     migrations: manifest.migrations.map((name) => ({
       name,
-      getSql: () => text(`${base}migrations/${name}`),
+      getSql: async () => new TextDecoder().decode(await verified(`migrations/${name}`)),
     })),
     version: manifest.version,
   };

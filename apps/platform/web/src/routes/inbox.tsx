@@ -294,18 +294,21 @@ function InboxPage(): ReactElement {
   });
   const removeAddress = useMutation({
     mutationFn: () => api.delete(`/api/inbox/addresses/${addr}`),
+    // Caches refresh wherever you are; leaving the removed address's view
+    // happens in mutate()'s callback, which is dropped if you've moved on.
     onSuccess: () => {
-      setRemoving(false);
       void qc.invalidateQueries({ queryKey: ['inbox-addresses'] });
       void qc.invalidateQueries({ queryKey: ['inbox-messages'] });
-      void navigate({ search: {} });
     },
   });
 
   const [filter, setFilter] = useState<ListFilter>('all');
+  /* Counted from the loaded conversations, so they're shown only when that
+   * is all of them: with older pages unloaded, "Unread 0" could be wrong. */
+  const complete = Boolean(messages.data) && !pages.hasNextPage;
   const counts = {
-    unread: messages.data?.filter(isUnread).length ?? 0,
-    turn: messages.data?.filter(isYourTurn).length ?? 0,
+    unread: complete ? (messages.data?.filter(isUnread).length ?? 0) : undefined,
+    turn: complete ? (messages.data?.filter(isYourTurn).length ?? 0) : undefined,
   };
   const shown = messages.data?.filter((m) =>
     filter === 'unread' ? isUnread(m) : filter === 'turn' ? isYourTurn(m) : true
@@ -518,7 +521,14 @@ function InboxPage(): ReactElement {
           sub="This cannot be undone."
           confirmLabel="Remove address"
           busy={removeAddress.isPending}
-          onConfirm={() => removeAddress.mutate()}
+          onConfirm={() =>
+            removeAddress.mutate(undefined, {
+              onSuccess: () => {
+                setRemoving(false);
+                void navigate({ search: {} });
+              },
+            })
+          }
           onCancel={() => setRemoving(false)}
         >
           <p className="text-[12.5px] leading-relaxed text-ink-soft">
@@ -654,9 +664,12 @@ function Composer({
     if (fileInput.current) fileInput.current.value = '';
   };
 
+  // One key for this email: a double click or a retried request sends once.
+  const [attemptKey] = useState(() => crypto.randomUUID());
   const send = useMutation({
     mutationFn: () =>
       api.post<{ id: string }>('/api/inbox/compose', {
+        idempotency_key: attemptKey,
         address_id: addressId,
         to: to
           .split(',')
@@ -666,7 +679,8 @@ function Composer({
         text,
         ...(files.length ? { attachments: files.map(({ size: _s, ...rest }) => rest) } : {}),
       }),
-    onSuccess: (data) => onSent(data.id),
+    // onSent navigates: it goes on mutate(), which skips it if the Inbox
+    // was left while sending, instead of dragging you back.
   });
   const ready = addressId && to.trim() && subject.trim() && text.trim();
   // Closing a half-written email asks first.
@@ -796,7 +810,10 @@ function Composer({
               lands in the email log · replies thread back here
             </span>
           </span>
-          <Button onClick={() => send.mutate()} disabled={send.isPending || !ready}>
+          <Button
+            onClick={() => send.mutate(undefined, { onSuccess: (data) => onSent(data.id) })}
+            disabled={send.isPending || !ready}
+          >
             {send.isPending ? 'Sending…' : 'Send'}
           </Button>
         </div>
@@ -1177,14 +1194,19 @@ function ConversationView({
   const attPayload = files.length
     ? { attachments: files.map(({ size: _s, ...rest }) => rest) }
     : {};
+  // One key per reply: a double click or a retried request sends once; the
+  // next reply in this thread gets a new key.
+  const [attemptKey, setAttemptKey] = useState(() => crypto.randomUUID());
   const reply = useMutation({
     mutationFn: () =>
       latestInbound
         ? api.post(`/api/inbox/messages/${latestInbound.id}/reply`, {
+            idempotency_key: attemptKey,
             text: replyText,
             ...attPayload,
           })
         : api.post('/api/inbox/compose', {
+            idempotency_key: attemptKey,
             address_id: d.address_id,
             to: root?.kind === 'outbound' && root.to.length ? root.to : [d.counterpart],
             subject: /^re:/i.test(d.subject) ? d.subject : `Re: ${d.subject}`,
@@ -1193,6 +1215,7 @@ function ConversationView({
           }),
     onSuccess: () => {
       discard();
+      setAttemptKey(crypto.randomUUID());
       void qc.invalidateQueries({ queryKey: ['inbox-conversation', d.seed] });
       void qc.invalidateQueries({ queryKey: ['inbox-messages'] });
     },
@@ -1584,15 +1607,18 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
         domain_id: chosen?.id,
         local_part: local,
       }),
-    onSuccess: (data) => {
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['inbox-addresses'] });
       void qc.invalidateQueries({ queryKey: ['domains'] });
-      void navigate({ search: { addr: data.id } });
     },
   });
   const submit = (e: FormEvent): void => {
     e.preventDefault();
-    if (local && chosen) create.mutate();
+    if (local && chosen) {
+      create.mutate(undefined, {
+        onSuccess: (data) => void navigate({ search: { addr: data.id } }),
+      });
+    }
   };
 
   if (domains.data && list.length === 0) {

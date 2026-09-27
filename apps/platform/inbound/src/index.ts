@@ -120,6 +120,9 @@ async function storeInbound(
 
   const text = parsed.text ?? null;
   const html = parsed.html ?? null;
+  // The From header's address; the envelope sender (meta.from) is checked
+  // alongside it, since forwarders rewrite one or the other.
+  const senderHeader = parsed.from?.address?.toLowerCase() ?? meta.from;
   const snippet = snippetOf(text, html);
 
   /* Thread to the outbound send this replies to: any id in References /
@@ -147,11 +150,17 @@ async function storeInbound(
   if (keys.length) {
     const marks = keys.map(() => '?').join(', ');
     const [sent, received] = await Promise.all([
+      /* Only sends from this domain whose recipients include the sender.
+       * Message-IDs travel in every copy of a mail (forwards, leaks), so
+       * matching any of them let anyone put mail into a thread - and into
+       * the reply webhook's message_id, which integrations act on. */
       env.DB.prepare(
-        `SELECT id, thread_id, provider_message_id AS ref FROM messages
-         WHERE provider_message_id IN (${marks})`
+        `SELECT m.id, m.thread_id, m.provider_message_id AS ref FROM messages m
+         WHERE m.provider_message_id IN (${marks}) AND m.domain_id = ?
+           AND EXISTS (SELECT 1 FROM message_recipients r
+                       WHERE r.message_id = m.id AND r.address IN (?, ?))`
       )
-        .bind(...keys)
+        .bind(...keys, meta.address.domain_id, senderHeader, meta.from)
         .all<{ id: string; thread_id: string | null; ref: string }>(),
       env.DB.prepare(
         `SELECT id, thread_id, message_id_header AS ref FROM inbox_messages

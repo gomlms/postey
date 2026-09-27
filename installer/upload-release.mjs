@@ -7,7 +7,8 @@
  *                                               # `wrangler dev` of home-api
  *
  * Each release's workers and migrations go to a write-once folder,
- * releases/v<version>/, and current/manifest.json - written LAST - points at
+ * releases/v<version>/ (an upload refuses to replace a finished one), and
+ * current/manifest.json - written LAST - points at
  * it (`prefix`). A failed upload therefore leaves the previous release fully
  * intact, and a deploy that read the manifest keeps reading one consistent
  * release while a new one uploads. Assets are hash-addressed (immutable).
@@ -59,6 +60,34 @@ const changelogPath = path.join(DIST, 'changelog.json');
 writeFileSync(changelogPath, JSON.stringify(changelog));
 
 const prefix = `releases/v${manifest.version}/`;
+
+/* releases/v<version>/ is write-once: a published version is never
+ * replaced in place, so what an instance deployed stays what that version
+ * is. Its manifest is written last, so a half-finished upload can be
+ * re-run; a finished one can't be overwritten. */
+function exists(key) {
+  const probe = path.join(DIST, '.exists-probe');
+  const res = spawnSync(
+    'bunx',
+    [
+      'wrangler',
+      'r2',
+      'object',
+      'get',
+      `${BUCKET}/${key}`,
+      `--file=${probe}`,
+      ...(LOCAL ? ['--local', '--persist-to', path.join(HOME_API, '.wrangler/state')] : ['--remote']),
+    ],
+    { cwd: HOME_API, stdio: 'pipe' }
+  );
+  return res.status === 0;
+}
+if (exists(`${prefix}manifest.json`)) {
+  console.error(
+    `✗ v${manifest.version} is already published at ${prefix} - releases are write-once. Bump the version.`
+  );
+  process.exit(1);
+}
 const release = [
   ...['api-worker.js', 'send-worker.js', 'inbound-worker.js'].map((w) => [w, path.join(DIST, w)]),
   ...manifest.migrations.map((m) => [`migrations/${m}`, path.join(DIST, 'migrations', m)]),
@@ -80,6 +109,8 @@ console.log('  current/ (legacy copies)');
 
 const pointer = path.join(DIST, 'manifest.pointer.json');
 writeFileSync(pointer, JSON.stringify({ ...manifest, prefix }, null, 2));
+// The version's own manifest marks it published (checked above).
+put(`${prefix}manifest.json`, pointer);
 put('current/manifest.json', pointer);
 console.log('  current/manifest.json');
 console.log('\n✓ Release published');

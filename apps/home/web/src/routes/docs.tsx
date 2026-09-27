@@ -319,7 +319,10 @@ function verifyPostey(rawBody, timestamp, signature) {
           <P>
             Stored mail is parsed with postal-mime, threaded to the send it answers via{' '}
             <Mono>References</Mono>, kept with its attachments in your R2, and announced with an{' '}
-            <Mono>email.reply.received</Mono> webhook.
+            <Mono>email.reply.received</Mono> webhook. A mail counts as a reply to a send only when
+            that send went out from the receiving domain and the mail comes from one of its
+            recipients, so a forged <Mono>In-Reply-To</Mono> can't attach mail to someone else's
+            thread or set the webhook's <Mono>message_id</Mono>.
           </P>
 
           <H2 id="mcp">MCP for agents</H2>
