@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.54 - 2026-09-27
+
 ### Fixed
 
 - Two API keys scoped to different domains creating the same template slug at the same moment can no longer overwrite each other's template; the second gets 409.
