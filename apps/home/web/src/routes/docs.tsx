@@ -193,6 +193,10 @@ function DocsPage(): ReactElement {
                 'At most 50 per email, across to, cc and bcc (an Email Service limit).',
               ],
               ['Attachments', '4 MiB total, decoded, per email.'],
+              [
+                'Email size',
+                'Bodies and attachments together up to 4.5 MiB (Cloudflare refuses messages over 5 MiB); larger is refused with 422 payload_too_large before anything is stored. Request bodies over 12 MB get 413.',
+              ],
               ['Inbound mail', "Up to 25 MiB per message (Email Routing's limit)."],
               [
                 'Daily volume',

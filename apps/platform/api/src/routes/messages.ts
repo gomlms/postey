@@ -1,4 +1,4 @@
-import { pageLimit, contentDisposition } from '@postey/shared';
+import { pageLimit, contentDisposition, likeContains } from '@postey/shared';
 /** Email log + overview stats. */
 import { Hono } from 'hono';
 import { lastBackup } from '../lib/backup';
@@ -113,8 +113,11 @@ function messageFilters(c: { req: { query: (k: string) => string | undefined } }
   }
   const q = c.req.query('q');
   if (q) {
-    where.push('(m.subject LIKE ? OR m.to_json LIKE ? OR m.from_email LIKE ?)');
-    binds.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    where.push(
+      "(m.subject LIKE ? ESCAPE '\\' OR m.to_json LIKE ? ESCAPE '\\' OR m.from_email LIKE ? ESCAPE '\\')"
+    );
+    const pattern = likeContains(q);
+    binds.push(pattern, pattern, pattern);
   }
   return { where, binds };
 }
@@ -135,7 +138,9 @@ app.get('/messages', async (c) => {
   const limit = pageLimit(c.req.query('limit'), 50, 100);
   // Cursor = (created_at, id) of the last row shown. With the timestamp
   // alone, emails sent in the same millisecond vanished at a page boundary.
-  const before = Number(c.req.query('before') ?? Date.now() + 60_000);
+  // A non-numeric cursor starts from the newest instead of binding NaN.
+  const rawBefore = Number(c.req.query('before'));
+  const before = Number.isFinite(rawBefore) && rawBefore > 0 ? rawBefore : Date.now() + 60_000;
   const beforeId = c.req.query('before_id');
   const status = c.req.query('status');
   const { where, binds } = messageFilters(c);
@@ -190,7 +195,13 @@ app.get('/messages/:id', async (c) => {
   let body: { html: string | null; text: string | null } | null = null;
   if (message.body_r2_key) {
     const obj = await c.env.BODIES.get(String(message.body_r2_key));
-    if (obj) body = (await obj.json()) as { html: string | null; text: string | null };
+    // A damaged body object shows as no body, not a failed page.
+    if (obj) {
+      body = (await obj.json().catch(() => null)) as {
+        html: string | null;
+        text: string | null;
+      } | null;
+    }
   }
   return c.json({
     data: { ...message, recipients: recipients.results, events: events.results, body },
@@ -210,10 +221,10 @@ app.get('/messages/:id/attachments/:idx', async (c) => {
   const bodyObj = await c.env.BODIES.get(message.body_r2_key);
   if (!bodyObj) return c.json({ error: 'Not found' }, 404);
   const manifest = (
-    (await bodyObj.json()) as {
+    (await bodyObj.json().catch(() => null)) as {
       attachments?: { key: string; filename: string; type: string }[];
-    }
-  ).attachments?.[idx];
+    } | null
+  )?.attachments?.[idx];
   if (!manifest) return c.json({ error: 'Not found' }, 404);
   const file = await c.env.BODIES.get(manifest.key);
   if (!file) return c.json({ error: 'Not found' }, 404);

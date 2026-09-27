@@ -9,8 +9,18 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { newId, randomHex } from '@postey/shared';
 import type { Bindings, Variables, SessionUser } from '../types';
 
-const SESSION_COOKIE = 'postey_session';
-const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
+/* Sessions: the cookie holds a random token; the database holds only its
+ * SHA-256, so a leaked sessions table can't be replayed as cookies. The
+ * __Host- prefix pins the cookie to this exact origin over HTTPS (plain
+ * http in local dev can't use it). A session ends after 7 days unused, and
+ * never lasts past 30 days from sign-in. */
+const LEGACY_COOKIE = 'postey_session';
+const cookieName = (c: Ctx): string =>
+  c.env.ENVIRONMENT === 'development' ? LEGACY_COOKIE : '__Host-postey_session';
+const SESSION_MAX_MS = 30 * 24 * 3600 * 1000;
+const SESSION_IDLE_MS = 7 * 24 * 3600 * 1000;
+/** Extend the idle window at most this often, not on every request. */
+const SESSION_TOUCH_MS = 3600 * 1000;
 const PBKDF2_ITERATIONS = 100_000;
 
 type Ctx = Context<{ Bindings: Bindings; Variables: Variables }>;
@@ -61,21 +71,44 @@ export function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0 && x.length > 0;
 }
 
-export async function createSession(c: Ctx, userId: string): Promise<void> {
-  const id = `ses_${randomHex(24)}`;
-  const now = Date.now();
-  await c.env.DB.prepare(
-    'INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
-  )
-    .bind(id, userId, now + SESSION_TTL_MS, now)
-    .run();
-  setCookie(c, SESSION_COOKIE, id, {
+const sessionKey = async (token: string): Promise<string> => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return `h_${hex(new Uint8Array(digest))}`;
+};
+
+function setSessionCookie(c: Ctx, token: string): void {
+  setCookie(c, cookieName(c), token, {
     path: '/',
     httpOnly: true,
     secure: c.env.ENVIRONMENT !== 'development',
     sameSite: 'Lax',
-    maxAge: SESSION_TTL_MS / 1000,
+    maxAge: SESSION_MAX_MS / 1000,
   });
+}
+
+/** The session token from the request, and whether it came in under the
+ *  pre-__Host- cookie name (reissued under the new one when it did). */
+function readToken(c: Ctx): { token: string; legacy: boolean } | null {
+  const current = getCookie(c, cookieName(c));
+  if (current) return { token: current, legacy: false };
+  const old = getCookie(c, LEGACY_COOKIE);
+  return old ? { token: old, legacy: true } : null;
+}
+
+function clearSessionCookies(c: Ctx): void {
+  deleteCookie(c, cookieName(c), { path: '/', secure: c.env.ENVIRONMENT !== 'development' });
+  deleteCookie(c, LEGACY_COOKIE, { path: '/' });
+}
+
+export async function createSession(c: Ctx, userId: string): Promise<void> {
+  const token = `ses_${randomHex(24)}`;
+  const now = Date.now();
+  await c.env.DB.prepare(
+    'INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+  )
+    .bind(await sessionKey(token), userId, now + SESSION_IDLE_MS, now)
+    .run();
+  setSessionCookie(c, token);
 }
 
 /* ── sign-in throttling ─────────────────────────────────────────────
@@ -154,7 +187,14 @@ export function unknownUserHash(): Promise<string> {
 /** Signs this user out on every device (the current cookie included). */
 export async function destroyAllSessions(c: Ctx, userId: string): Promise<void> {
   await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId).run();
-  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  clearSessionCookies(c);
+  // Open live-inbox sockets were authorized by the sessions just removed.
+  if (c.env.INBOX_HUB) {
+    const hub = c.env.INBOX_HUB.get(c.env.INBOX_HUB.idFromName('inbox'));
+    await hub
+      .fetch(new Request('https://inbox-hub/close-all', { method: 'POST' }))
+      .catch(() => undefined);
+  }
 }
 
 /** Nightly: expired sessions and stale sign-in counters. */
@@ -169,20 +209,41 @@ export async function sweepAuth(env: Bindings): Promise<void> {
 }
 
 export async function destroySession(c: Ctx): Promise<void> {
-  const id = getCookie(c, SESSION_COOKIE);
-  if (id) await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(id).run();
-  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  const read = readToken(c);
+  if (read) {
+    await c.env.DB.prepare('DELETE FROM sessions WHERE id IN (?, ?)')
+      .bind(await sessionKey(read.token), read.token)
+      .run();
+  }
+  clearSessionCookies(c);
 }
 
 export async function sessionUser(c: Ctx): Promise<SessionUser | null> {
-  const id = getCookie(c, SESSION_COOKIE);
-  if (!id) return null;
+  const read = readToken(c);
+  if (!read) return null;
+  const key = await sessionKey(read.token);
+  // Sessions created before hashing stored the token itself; the first use
+  // moves such a row to the hashed id.
   const row = await c.env.DB.prepare(
-    `SELECT u.id, u.email, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`
+    `SELECT s.id AS sid, u.id, u.email, s.expires_at, s.created_at
+     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id IN (?, ?)`
   )
-    .bind(id)
-    .first<{ id: string; email: string; expires_at: number }>();
-  if (!row || row.expires_at < Date.now()) return null;
+    .bind(key, read.token)
+    .first<{ sid: string; id: string; email: string; expires_at: number; created_at: number }>();
+  const now = Date.now();
+  if (!row || row.expires_at < now) return null;
+
+  const expires = Math.min(row.created_at + SESSION_MAX_MS, now + SESSION_IDLE_MS);
+  const touch = expires - row.expires_at > SESSION_TOUCH_MS || expires < row.expires_at;
+  if (row.sid !== key || touch) {
+    c.executionCtx.waitUntil(
+      c.env.DB.prepare('UPDATE sessions SET id = ?, expires_at = ? WHERE id = ?')
+        .bind(key, expires, row.sid)
+        .run()
+        .catch((err) => console.error('session refresh failed', err))
+    );
+  }
+  if (read.legacy) setSessionCookie(c, read.token);
   return { id: row.id, email: row.email };
 }
 
@@ -215,11 +276,17 @@ export async function claim(
     return { ok: false, error: 'Password must be at least 10 characters', status: 400 };
   }
   const userId = newId('usr');
-  await c.env.DB.prepare(
-    'INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)'
+  // Only while there is no user yet, checked in the insert itself: two
+  // claims racing past isClaimed() above can't both create an operator.
+  const res = await c.env.DB.prepare(
+    `INSERT INTO users (id, email, password_hash, created_at)
+     SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)`
   )
     .bind(userId, input.email.toLowerCase(), await hashPassword(input.password), Date.now())
     .run();
+  if (!res.meta.changes) {
+    return { ok: false, error: 'This instance is already claimed. Sign in instead', status: 409 };
+  }
   await createSession(c, userId);
   return { ok: true };
 }

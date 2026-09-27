@@ -15,6 +15,7 @@ import {
   newId,
   parseAddress,
   renderTemplate,
+  likeContains,
   HEADER_BREAK,
   replyThreadHeaders,
   sendEmailSchema,
@@ -95,6 +96,21 @@ app.use('*', async (c, next) => {
   );
 });
 
+/* Requests are parsed whole: refuse an oversized body before reading it.
+ * The largest valid send (2 MB html + 2 MB text + 4 MiB of attachments as
+ * base64) stays under this. */
+const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
+app.use('*', async (c, next) => {
+  const length = Number(c.req.header('content-length') ?? 0);
+  if (length > MAX_REQUEST_BYTES) {
+    return c.json(
+      { error: 'Request body too large (limit 12 MB)', code: 'payload_too_large' },
+      413
+    );
+  }
+  await next();
+});
+
 app.get('/', (c) => c.json({ name: 'postey-send', status: 'ok' }));
 app.get('/health', (c) => c.json({ status: 'ok', timestamp: new Date().toISOString() }));
 
@@ -119,7 +135,12 @@ app.use('*', async (c, next) => {
   if (!row || row.revoked_at) return c.json({ error: 'Invalid API key' }, 401);
   c.set('apiKey', row);
   c.executionCtx.waitUntil(
-    c.env.DB.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?')
+    // At most one write a minute per key: an MCP tool call authenticates
+    // twice (the call, then its internal REST request), and busy keys
+    // don't need a write per request to show "last used".
+    c.env.DB.prepare(
+      'UPDATE api_keys SET last_used_at = ?1 WHERE id = ?2 AND (last_used_at IS NULL OR last_used_at < ?1 - 60000)'
+    )
       .bind(Date.now(), row.id)
       .run()
       .then(() => undefined)
@@ -234,6 +255,7 @@ async function handleSend(c: AppCtx): Promise<Response> {
    * stored, so a 422 or an idempotency race never leaves R2 objects behind.
    * Total decoded size ≤ 4 MiB. */
   const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+  const MAX_MESSAGE_BYTES = 4.5 * 1024 * 1024;
   const decoded: { bytes: Uint8Array; a: NonNullable<SendEmailInput['attachments']>[number] }[] =
     [];
   if (input.attachments?.length) {
@@ -252,6 +274,23 @@ async function handleSend(c: AppCtx): Promise<Response> {
       }
       decoded.push({ bytes, a });
     }
+  }
+  /* Cloudflare refuses messages over 5 MiB. Checked here, before a row or
+   * any stored object exists, instead of failing after both. The margin
+   * covers headers and MIME encoding of the bodies. */
+  const encoder = new TextEncoder();
+  const messageBytes =
+    encoder.encode(html ?? '').length +
+    encoder.encode(text ?? '').length +
+    decoded.reduce((n, d) => n + d.bytes.length, 0);
+  if (messageBytes > MAX_MESSAGE_BYTES) {
+    return c.json(
+      {
+        error: `The email is ${(messageBytes / 1048576).toFixed(1)} MiB; bodies and attachments together must stay under 4.5 MiB`,
+        code: 'payload_too_large',
+      },
+      422
+    );
   }
 
   /* Idempotency: header wins over body. A previously FAILED message is
@@ -1136,12 +1175,13 @@ app.post('/api/templates', async (c) => {
   }
   const now = Date.now();
   const id = newId('tpl');
-  await c.env.DB.prepare(
+  const res = await c.env.DB.prepare(
     `INSERT INTO templates (id, slug, name, subject, html, text, variables_json, domain_id, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(slug) DO UPDATE SET name = excluded.name, subject = excluded.subject,
        html = excluded.html, text = excluded.text, variables_json = excluded.variables_json,
-       version = version + 1, updated_at = excluded.updated_at`
+       version = version + 1, updated_at = excluded.updated_at
+     WHERE templates.domain_id IS excluded.domain_id`
   )
     .bind(
       id,
@@ -1156,6 +1196,12 @@ app.post('/api/templates', async (c) => {
       now
     )
     .run();
+  /* The ownership check above can race another key creating the same slug;
+   * the upsert's WHERE is the real guard: a slug owned by another scope is
+   * left untouched, and nothing changes. */
+  if (!res.meta.changes) {
+    return c.json({ error: `Slug "${body.slug}" is taken by a different domain scope` }, 409);
+  }
   return c.json({ data: { slug: body.slug } });
 });
 
@@ -1180,14 +1226,14 @@ app.get('/api/suppressions', async (c) => {
   // A domain-scoped key sees instance-wide entries plus its own domain's.
   const rows = key.domain_id
     ? await c.env.DB.prepare(
-        'SELECT address, reason, created_at FROM suppressions WHERE address LIKE ? AND (domain_id IS NULL OR domain_id = ?) ORDER BY created_at DESC LIMIT 100'
+        "SELECT address, reason, created_at FROM suppressions WHERE address LIKE ? ESCAPE '\\' AND (domain_id IS NULL OR domain_id = ?) ORDER BY created_at DESC LIMIT 100"
       )
-        .bind(`%${q}%`, key.domain_id)
+        .bind(likeContains(q), key.domain_id)
         .all()
     : await c.env.DB.prepare(
-        'SELECT address, reason, created_at FROM suppressions WHERE address LIKE ? ORDER BY created_at DESC LIMIT 100'
+        "SELECT address, reason, created_at FROM suppressions WHERE address LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT 100"
       )
-        .bind(`%${q}%`)
+        .bind(likeContains(q))
         .all();
   return c.json({ data: rows.results });
 });

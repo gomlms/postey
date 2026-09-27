@@ -8,6 +8,20 @@ ships separately and is not listed here.
 
 ### Fixed
 
+- Two API keys scoped to different domains creating the same template slug at the same moment can no longer overwrite each other's template; the second gets 409.
+- An email too large for Cloudflare (bodies and attachments over 4.5 MiB) is refused with 422 before anything is stored, instead of failing after its row and files exist, and request bodies over 12 MB are refused with 413 before being read.
+- One "sender not verified" answer from Cloudflare no longer stops a whole domain: it goes back to pending only after three within ten minutes.
+- Searching suppressions and the email log treats `%` and `_` literally.
+- An API key's "last used" time is written at most once a minute, instead of on every request (twice per MCP tool call).
+- Nightly backups no longer contain the password hash or webhook signing secrets. After restoring from a backup, set a new password and rotate each webhook's secret.
+- Sessions are stored as hashes, end after 7 days without use (30 days at most), and use a `__Host-` cookie. Signing out everywhere also closes open live-inbox connections. Existing sign-ins carry over.
+- Two sign-ups racing on a fresh instance can no longer both create an operator.
+- The dashboard API refuses requests a browser marks as coming from another site, reads included, so another site can't trigger a domain check or mark a thread read.
+- Unknown domain ids, a non-numeric page cursor and a damaged stored body now get a clear error or an empty result instead of a server error.
+- Instance details (Cloudflare account id, instance name, version) are shown only to a signed-in dashboard.
+- Inbox pages no longer skip mail received in the same millisecond as the last row of the previous page.
+- Replies in long threads match the send they answer more reliably: the newest references are checked first.
+
 - Sending from the Inbox can't send twice on a double click or a retried request: each email and reply carries a key, and a repeat returns the first send. A send whose tab closes mid-way still finishes and records its outcome instead of staying "sending".
 - Received mail joins a thread, and its reply webhook carries the `message_id` it answers, only when that send went out from the receiving domain and the mail comes from one of its recipients. Before, anyone holding a sent email's Message-ID could attach mail to that thread.
 - The webhooks page no longer loads every endpoint's signing secret: the list shows the start of each, and the full secret is fetched when you reveal or copy it.
@@ -40,6 +54,8 @@ ships separately and is not listed here.
 - A reply whose body couldn't be stored is marked failed, so retrying it sends it. Before, it stayed in "sending" and retries reported success. Failure-status writes are also retried once, so a database error there can't leave a send stuck.
 
 ### Changed
+
+- Emails filtered by status (the API's `?status=` and the email log's status filter) are served from a new index, and two indexes that newer ones made redundant are removed. The update applies both.
 
 - API errors use Resend's shape, so Resend SDKs read them: `{ statusCode, name, message }`, with `name` such as `validation_error`, `missing_api_key`, `invalid_api_key` or `rate_limit_exceeded`. The text stays in `error` and Cloudflare's code in `code`, so existing clients keep working.
 - `GET /api/emails` and `GET /api/replies` page through everything: they answer `{ object: "list", has_more, data }`, take `?limit` up to 100, and page back with `?after=<last id>` (or forward with `?before=`). Before, only the newest 50 were reachable. The MCP `list_emails` and `list_replies` tools take `after` too.

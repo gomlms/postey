@@ -10,6 +10,7 @@ import {
   webhookSignatureHeaders,
   SUPPRESSION_REASONS,
   type WebhookEvent,
+  likeContains,
 } from '@postey/shared';
 import type { Bindings, Variables } from '../types';
 
@@ -114,8 +115,15 @@ app.get('/templates', async (c) => {
   return c.json({ data: rows.results });
 });
 
+/** A domain id from the request must name a real domain: otherwise the
+ *  foreign key fails and the caller sees a bare 500. */
+const unknownDomain = async (env: Bindings, id: string | null | undefined): Promise<boolean> =>
+  Boolean(id) &&
+  !(await env.DB.prepare('SELECT 1 AS ok FROM domains WHERE id = ?').bind(id).first());
+
 app.post('/templates', validate('json', templateSchema), async (c) => {
   const t = c.req.valid('json');
+  if (await unknownDomain(c.env, t.domain_id)) return c.json({ error: 'Unknown domain' }, 422);
   const id = newId('tpl');
   const now = Date.now();
   try {
@@ -146,6 +154,7 @@ app.post('/templates', validate('json', templateSchema), async (c) => {
 
 app.put('/templates/:id', validate('json', templateSchema.partial()), async (c) => {
   const t = c.req.valid('json');
+  if (await unknownDomain(c.env, t.domain_id)) return c.json({ error: 'Unknown domain' }, 422);
   const sets: string[] = [];
   const binds: unknown[] = [];
   for (const [col, val] of Object.entries({
@@ -184,8 +193,8 @@ app.get('/suppressions', async (c) => {
   const reason = c.req.query('reason') ?? '';
   let sql = `SELECT s.*, d.name AS domain_name FROM suppressions s
      LEFT JOIN domains d ON d.id = s.domain_id
-     WHERE s.address LIKE ?`;
-  const binds: unknown[] = [`%${q}%`];
+     WHERE s.address LIKE ? ESCAPE '\\'`;
+  const binds: unknown[] = [likeContains(q)];
   if ((SUPPRESSION_REASONS as readonly string[]).includes(reason)) {
     sql += ' AND s.reason = ?';
     binds.push(reason);
@@ -217,6 +226,7 @@ app.post(
   ),
   async (c) => {
     const s = c.req.valid('json');
+    if (await unknownDomain(c.env, s.domain_id)) return c.json({ error: 'Unknown domain' }, 422);
     const address = s.address.toLowerCase();
     await c.env.DB.prepare(
       'INSERT INTO suppressions (id, domain_id, address, reason, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING'

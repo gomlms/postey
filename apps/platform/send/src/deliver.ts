@@ -189,10 +189,7 @@ export async function deliverNow(
 
     if (PERMANENT_CODES.has(code)) {
       if (code === 'E_SENDER_NOT_VERIFIED' || code === 'E_SENDER_DOMAIN_NOT_AVAILABLE') {
-        await env.DB.prepare("UPDATE domains SET status = 'pending' WHERE id = ?")
-          .bind(args.domainId)
-          .run()
-          .catch(() => undefined);
+        await noteSenderUnverified(env, args.domainId).catch(() => undefined);
       }
       await setStatus(env, args.id, 'failed', code, err.message);
       await dispatchWebhooks(env, ctx, webhookRow, 'failed');
@@ -252,6 +249,31 @@ export async function deliverNow(
   }
   await dispatchWebhooks(env, ctx, webhookRow, 'sent');
   return { kind: 'sent' };
+}
+
+/* One "sender not verified" answer can be a blip on Cloudflare's side; the
+ * domain goes back to pending (and the dashboard shows it stopped) only
+ * after three within ten minutes. Counted atomically in settings. */
+const UNVERIFIED_WINDOW_MS = 10 * 60_000;
+const UNVERIFIED_LIMIT = 3;
+async function noteSenderUnverified(env: Bindings, domainId: string): Promise<void> {
+  const now = Date.now();
+  const row = await env.DB.prepare(
+    `INSERT INTO settings (key, value) VALUES (?1, json_object('n', 1, 'first', ?2))
+     ON CONFLICT(key) DO UPDATE SET value = CASE
+       WHEN ?2 - CAST(json_extract(settings.value, '$.first') AS INTEGER) >= ?3
+         THEN json_object('n', 1, 'first', ?2)
+       ELSE json_set(settings.value, '$.n', CAST(json_extract(settings.value, '$.n') AS INTEGER) + 1)
+     END
+     RETURNING CAST(json_extract(value, '$.n') AS INTEGER) AS n`
+  )
+    .bind(`sender_unverified:${domainId}`, now, UNVERIFIED_WINDOW_MS)
+    .first<{ n: number }>();
+  if ((row?.n ?? 0) < UNVERIFIED_LIMIT) return;
+  await env.DB.batch([
+    env.DB.prepare("UPDATE domains SET status = 'pending' WHERE id = ?").bind(domainId),
+    env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(`sender_unverified:${domainId}`),
+  ]);
 }
 
 function eventStmt(

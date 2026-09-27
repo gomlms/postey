@@ -127,9 +127,12 @@ async function storeInbound(
 
   /* Thread to the outbound send this replies to: any id in References /
    * In-Reply-To that matches a provider_message_id we recorded. */
+  /* In-Reply-To first, then References newest-first: References lists the
+   * thread oldest-first, so in a long thread the recent ids - the likeliest
+   * to be ours - would otherwise be the ones cut by the limit of 10. */
   const refIds = [
     ...(parsed.inReplyTo ? [parsed.inReplyTo] : []),
-    ...(parsed.references ? parsed.references.split(/\s+/) : []),
+    ...(parsed.references ? parsed.references.split(/\s+/).reverse() : []),
   ]
     .map((r) => r.trim())
     .filter(Boolean)

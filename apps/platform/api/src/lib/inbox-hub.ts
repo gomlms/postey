@@ -47,6 +47,18 @@ export class InboxHub extends DurableObject<Bindings> {
       return new Response(null, { status: 204 });
     }
 
+    // Sign-out everywhere: the sessions that opened these sockets are gone.
+    if (url.pathname === '/close-all' && request.method === 'POST') {
+      for (const socket of this.ctx.getWebSockets()) {
+        try {
+          socket.close(1008, 'Signed out');
+        } catch {
+          /* already gone */
+        }
+      }
+      return new Response(null, { status: 204 });
+    }
+
     return new Response('Not found', { status: 404 });
   }
 

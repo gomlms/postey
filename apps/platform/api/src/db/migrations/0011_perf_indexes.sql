@@ -6,6 +6,10 @@
 -- the index alone instead of every row in the window.
 CREATE INDEX IF NOT EXISTS idx_messages_created_status ON messages(created_at, status);
 --> statement-breakpoint
+-- Lists filtered by status (the API's ?status= and the email log's status
+-- chip), newest first by (created_at, id).
+CREATE INDEX IF NOT EXISTS idx_messages_status_log ON messages(status, created_at DESC, id DESC);
+--> statement-breakpoint
 -- Turning receiving off / deleting a domain purges its inbox by domain (and
 -- the confirmation counts it first); a domain-scoped key pages its replies
 -- newest first by (created_at, id).
@@ -18,3 +22,10 @@ CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_hook ON webhook_deliveries(web
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_attempt ON webhook_deliveries(last_attempt_at);
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS idx_events_created ON message_events(created_at);
+--> statement-breakpoint
+-- Superseded by idx_messages_log and idx_messages_domain_log (migration
+-- 0010), which start with the same columns and add id for the cursor.
+-- Dropping an index never breaks a query, only costs writes to keep.
+DROP INDEX IF EXISTS idx_messages_list;
+--> statement-breakpoint
+DROP INDEX IF EXISTS idx_messages_domain;

@@ -28,6 +28,15 @@ const TABLES = [
   'settings',
 ] as const;
 
+/* Credentials never go into the backup: anyone who can read the bucket
+ * could otherwise sign webhooks as this instance or attack the password
+ * hash offline. After a restore, set a new password and rotate each
+ * webhook's secret. (Sessions are not backed up at all.) */
+const REDACT: Partial<Record<(typeof TABLES)[number], string[]>> = {
+  users: ['password_hash'],
+  webhooks: ['secret'],
+};
+
 const KEEP_DAYS = 14;
 const PAGE = 1000;
 const PART_BYTES = 5 * 1024 * 1024;
@@ -96,6 +105,7 @@ export async function lastBackup(env: Bindings): Promise<BackupSummary | null> {
 
 async function exportTable(env: Bindings, table: string, key: string): Promise<number> {
   const encoder = new TextEncoder();
+  const redact = REDACT[table as (typeof TABLES)[number]] ?? [];
   let upload: R2MultipartUpload | null = null;
   const parts: R2UploadedPart[] = [];
   let buffer: Uint8Array[] = [];
@@ -130,6 +140,7 @@ async function exportTable(env: Bindings, table: string, key: string): Promise<n
       if (page.results.length === 0) break;
       for (const { _rowid, ...row } of page.results) {
         lastRowid = Number(_rowid);
+        for (const column of redact) if (column in row) row[column] = null;
         const line = encoder.encode(`${JSON.stringify(row)}\n`);
         buffer.push(line);
         buffered += line.byteLength;

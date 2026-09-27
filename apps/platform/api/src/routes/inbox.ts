@@ -226,11 +226,11 @@ const THREAD_COLS = `m.id, COALESCE(m.thread_id, m.id) AS root_id, m.address_id,
 // Mail of a removed address can outlive it briefly (large purges finish
 // nightly): the EXISTS keeps it out of All mail. A primary-key lookup per row.
 const THREAD_LIST_ALL = `SELECT ${THREAD_COLS} FROM inbox_messages m
-  WHERE m.created_at < ?
+  WHERE m.created_at <= ?
     AND EXISTS (SELECT 1 FROM inbox_addresses a WHERE a.id = m.address_id)
   ORDER BY m.created_at DESC LIMIT ?`;
 const THREAD_LIST_ADDRESS = `SELECT ${THREAD_COLS} FROM inbox_messages m
-  WHERE m.address_id = ? AND m.created_at < ? ORDER BY m.created_at DESC LIMIT ?`;
+  WHERE m.address_id = ? AND m.created_at <= ? ORDER BY m.created_at DESC LIMIT ?`;
 
 const stripReply = (subject: string): string => subject.replace(/^\s*((re|fwd?|fw)\s*:\s*)+/i, '');
 
@@ -342,7 +342,7 @@ app.get('/inbox/messages', async (c) => {
      JOIN domains d ON d.id = m.domain_id
      JOIN inbox_addresses a ON a.domain_id = d.id AND m.from_email = a.local_part || '@' || d.name
      WHERE m.api_key_id IS NULL AND m.in_reply_to_inbox_id IS NULL ${sentFilter}
-       AND m.created_at < ?
+       AND m.created_at <= ?
        AND NOT EXISTS (SELECT 1 FROM inbox_messages im WHERE im.reply_to_message_id = m.id)
      ORDER BY m.created_at DESC LIMIT ?`
   )
@@ -385,6 +385,10 @@ app.get('/inbox/messages', async (c) => {
    * shown, which the dashboard drops). When the scan itself was full,
    * continue below the oldest message scanned. The cursor always moves
    * back in time, so paging ends. */
+  /* The cursor is inclusive: the next page starts AT the last row's
+   * millisecond, so mail sharing it with the page boundary isn't skipped.
+   * Rows repeated that way are dropped by the dashboard, which keeps the
+   * first copy of each conversation. */
   let nextBefore: number | null = null;
   if (rows.length === limit) nextBefore = Number(rows[rows.length - 1].created_at);
   if (inbound.results.length === THREAD_SCAN) {
@@ -562,11 +566,11 @@ app.get('/inbox/messages/:id', async (c) => {
 
   const body = row.body_r2_key ? await c.env.BODIES.get(row.body_r2_key) : null;
   const content = body
-    ? ((await body.json()) as {
+    ? (((await body.json().catch(() => null)) as {
         html: string | null;
         text: string | null;
         attachments?: InboxAttachment[];
-      })
+      } | null) ?? { html: null, text: null, attachments: [] })
     : { html: null, text: null, attachments: [] };
 
   /* Parent outbound send, for the thread view. */
@@ -616,9 +620,9 @@ app.get('/inbox/messages/:id/attachments/:idx', async (c) => {
   if (!row?.body_r2_key) return c.json({ error: 'Not found' }, 404);
   const bodyObj = await c.env.BODIES.get(row.body_r2_key);
   if (!bodyObj) return c.json({ error: 'Not found' }, 404);
-  const manifest = ((await bodyObj.json()) as { attachments?: InboxAttachment[] }).attachments?.[
-    idx
-  ];
+  const manifest = (
+    (await bodyObj.json().catch(() => null)) as { attachments?: InboxAttachment[] } | null
+  )?.attachments?.[idx];
   if (!manifest) return c.json({ error: 'Not found' }, 404);
   const file = await c.env.BODIES.get(manifest.key);
   if (!file) return c.json({ error: 'Not found' }, 404);

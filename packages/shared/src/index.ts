@@ -99,6 +99,12 @@ export function parseAddress(input: z.infer<typeof addressInput>): ParsedAddress
   return null;
 }
 
+/** A LIKE pattern matching `q` anywhere, with its own % and _ (and the
+ *  escape character) taken literally. Use with ESCAPE '\\'. */
+export function likeContains(q: string): string {
+  return `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+}
+
 export function toList(value: string | string[] | undefined): string[] {
   if (!value) return [];
   return (Array.isArray(value) ? value : [value]).map((v) => v.toLowerCase());

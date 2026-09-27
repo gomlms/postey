@@ -365,7 +365,7 @@ reused with a different payload, still in use by a request that hasn't finished,
 Error bodies follow Resend's `{ statusCode, name, message }` shape (the text is also
 in `error`).
 
-**Limits:** 50 recipients per email · 4 MiB of attachments per email · 25 MB per
+**Limits:** 50 recipients per email · 4 MiB of attachments and 4.5 MiB in all per email · 25 MB per
 received message (Email Routing) · up to 100 results per list page, paged with
 `?after=<last id>` (lists answer `{ object: "list", has_more, data }`).
 

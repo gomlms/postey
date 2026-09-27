@@ -44,8 +44,12 @@ app.get('/api/claim-status', async (c) => {
   return c.json({ claimed, needsCode: !claimed && Boolean(c.env.CLAIM_TOKEN) });
 });
 
-app.get('/api/config', (c) =>
-  c.json({
+/* Instance facts (Cloudflare account id, instance name, version) for the
+ * signed-in dashboard only: before sign-in they'd tell anyone which
+ * account and release this is. The sign-in page needs none of it. */
+app.get('/api/config', async (c) => {
+  if (!(await sessionUser(c))) return c.json({ error: 'Unauthorized' }, 401);
+  return c.json({
     sendUrl: c.env.SEND_URL ?? null,
     sendingDomain: c.env.SENDING_DOMAIN ?? null,
     version: c.env.POSTEY_VERSION ?? null,
@@ -54,8 +58,8 @@ app.get('/api/config', (c) =>
      * Cloudflare page and commands name the right resources. */
     accountId: c.env.CF_ACCOUNT_ID ?? null,
     instance: c.env.POSTEY_INSTANCE ?? null,
-  })
-);
+  });
+});
 
 /* Worker responses skip the dashboard's _headers rules (those cover static
  * assets only), so /api/* sets the basics itself. Routes that set their own
@@ -86,6 +90,15 @@ app.use('/api/*', async (c, next) => {
   const writes = !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method);
   const upgrade = c.req.header('Upgrade')?.toLowerCase() === 'websocket';
   const origin = c.req.header('Origin');
+  /* Browsers label every request with Sec-Fetch-Site. The dashboard only
+   * calls its API from its own pages, so anything a browser marks as coming
+   * from another site - reads included, since a few GETs have effects
+   * (setup checks that send verification mail, opening a thread marks it
+   * read) - is refused, even when it carries no Origin header. */
+  const site = c.req.header('Sec-Fetch-Site');
+  if (site && site !== 'same-origin' && site !== 'none' && c.env.ENVIRONMENT !== 'development') {
+    return c.json({ error: 'Cross-site request refused' }, 403);
+  }
   if ((writes || upgrade) && origin && c.env.ENVIRONMENT !== 'development') {
     let sameHost = false;
     try {
