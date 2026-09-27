@@ -8,6 +8,10 @@ ships separately and is not listed here.
 
 ### Fixed
 
+- Sign-in throttling can no longer be bypassed by sending many guesses at once: each attempt is counted before the password is checked. Limits now apply per IP and per email from each IP, so someone who knows your email can no longer lock you out of your own dashboard from elsewhere.
+- The dashboard sends security headers: a Content-Security-Policy (scripts only from the dashboard itself, forms can't post elsewhere, nothing can embed the dashboard in a frame), plus X-Frame-Options, X-Content-Type-Options and Referrer-Policy on pages and API responses. Instances pick up the page headers with the next update applied from postey.app.
+- Received emails can't load remote images before you choose Show images through CSS tricks (image-set and escaped url() forms), and image-map links in an email open in a new tab instead of replacing the dashboard.
+- Line breaks are refused (422) in the subject, the from name, custom header names and values, attachment filenames and tags, so a value can't start a new header. A template variable that puts a line break into the subject is refused too, and reply subjects fold any line breaks from the received mail's subject.
 - BCC recipients stay hidden when every To address is suppressed. Before, the BCC list was sent as the visible To list, so each BCC recipient saw the others. Now CC stands in for To when there is one; with only BCC left, each recipient gets their own copy addressed to them alone.
 - Mail to your inbox addresses is no longer bounced when the database has a brief error. The address lookup used to treat any error as "no such address" and send a permanent rejection; it now fails temporarily so the sending server retries.
 - Retrying a send with the same Idempotency-Key while the first request is still sending now returns 409 (code `concurrent_idempotent_requests`) instead of 200. Before, the retry reported success even if the first attempt then failed, and nothing was sent. The same applies to replies.
@@ -15,6 +19,7 @@ ships separately and is not listed here.
 
 ### Changed
 
+- Webhook requests carry `Postey-Timestamp` and `Postey-Signature-V2`, an HMAC-SHA256 of the timestamp and the body. Verify it and reject timestamps older than 5 minutes, and a captured request can't be replayed later. `Postey-Signature` (body only) is still sent, so existing receivers keep working; the verification snippets on the Webhooks page use the new header.
 - Template variables are HTML-escaped in the HTML part, so a value like a user's name can't inject links or markup into mail from your domain. Use `{{{name}}}` (triple braces) where a variable holds HTML you trust. Subject and text are unchanged.
 
 ## 0.0.53 - 2026-09-27

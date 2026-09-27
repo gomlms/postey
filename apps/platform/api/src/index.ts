@@ -9,13 +9,12 @@ import { validate } from './lib/validate';
 import type { Bindings, Variables } from './types';
 import {
   claim,
-  clearLoginFailures,
+  clearLoginAttempts,
   createSession,
   destroyAllSessions,
   destroySession,
   isClaimed,
-  loginBlockedFor,
-  recordLoginFailure,
+  takeLoginAttempt,
   requireAuth,
   sessionUser,
   sweepAuth,
@@ -55,6 +54,26 @@ app.get('/api/config', (c) =>
     instance: c.env.POSTEY_INSTANCE ?? null,
   })
 );
+
+/* Worker responses skip the dashboard's _headers rules (those cover static
+ * assets only), so /api/* sets the basics itself. Routes that set their own
+ * (attachment downloads carry a CSP) keep theirs. */
+app.use('/api/*', async (c, next) => {
+  await next();
+  if (c.res.status === 101) return; // WebSocket upgrade: leave it alone
+  const set = (h: Headers): void => {
+    if (!h.has('X-Content-Type-Options')) h.set('X-Content-Type-Options', 'nosniff');
+    if (!h.has('X-Frame-Options')) h.set('X-Frame-Options', 'DENY');
+    if (!h.has('Referrer-Policy')) h.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  };
+  try {
+    set(c.res.headers);
+  } catch {
+    // Headers of a response passed through from fetch() are immutable.
+    c.res = new Response(c.res.body, c.res);
+    set(c.res.headers);
+  }
+});
 
 /* Session cookies are SameSite=Lax, which stops other sites but not a
  * sibling subdomain on a custom domain. Writes and the live WebSocket must
@@ -103,7 +122,8 @@ app.post(
     const { email: rawEmail, password } = c.req.valid('json');
     const email = rawEmail.toLowerCase();
     const ip = c.req.header('cf-connecting-ip') ?? 'unknown';
-    const wait = await loginBlockedFor(c.env, ip, email);
+    // Counted before the password check, so parallel guesses can't race it.
+    const wait = await takeLoginAttempt(c.env, ip, email);
     if (wait > 0) {
       return c.json(
         {
@@ -118,11 +138,8 @@ app.post(
     // Same error, and the same PBKDF2 cost, either way - never reveal which
     // half was wrong or whether the email exists.
     const ok = await verifyPassword(password, user?.password_hash ?? (await unknownUserHash()));
-    if (!user || !ok) {
-      await recordLoginFailure(c.env, ip, email);
-      return c.json({ error: 'Invalid email or password' }, 401);
-    }
-    await clearLoginFailures(c.env, email);
+    if (!user || !ok) return c.json({ error: 'Invalid email or password' }, 401);
+    await clearLoginAttempts(c.env, ip, email);
     await createSession(c, user.id);
     return c.json({ data: { ok: true } });
   }

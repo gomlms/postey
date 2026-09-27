@@ -368,8 +368,10 @@ received message (Email Routing) · 50 results per list page.
 **Webhook events:** `email.sent`, `email.delivered`, `email.bounced`,
 `email.complained`, `email.rejected`, `email.failed`, `email.suppressed`,
 `email.reply.received`. Every request carries `Postey-Event`, `Postey-Event-Id`
-(the same on every retry of an event) and `Postey-Signature: sha256=<hex HMAC-SHA256
-of the raw body>`.
+(the same on every retry of an event), `Postey-Timestamp` (Unix seconds) and
+`Postey-Signature-V2: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>">`. Reject
+timestamps older than 5 minutes to stop replays. `Postey-Signature` (the body alone)
+is still sent for existing receivers.
 
 Full reference: [postey.app/docs](https://postey.app/docs).
 

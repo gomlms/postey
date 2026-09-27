@@ -431,11 +431,22 @@ async function uploadWorker(
   });
 }
 
+/* The dashboard's security headers (CSP, frame-ancestors, ...). Like
+ * wrangler, the file isn't uploaded as an asset: its text rides in the
+ * script's assets config. Releases without one deploy without it. */
+const HEADERS_PATH = '/_headers';
+async function headersRules(ctx: EngineCtx): Promise<string | undefined> {
+  const asset = ctx.artifacts.webAssets.find((a) => a.path === HEADERS_PATH);
+  return asset ? new TextDecoder().decode(await asset.getContent()) : undefined;
+}
+
 async function uploadAssets(ctx: EngineCtx, cf: Cf, apiWorkerName: string): Promise<string> {
   return step(ctx, 'assets', 'Upload dashboard assets', async () => {
     const manifest: Record<string, { hash: string; size: number }> = {};
     const byHash = new Map<string, DeployArtifacts['webAssets'][number]>();
     for (const asset of ctx.artifacts.webAssets) {
+      // Rules, not a served file: it goes in the script's assets config.
+      if (asset.path === HEADERS_PATH) continue;
       manifest[asset.path] = { hash: asset.hash, size: asset.size };
       byHash.set(asset.hash, asset);
     }
@@ -545,6 +556,7 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
   await ensureEventSubscription(ctx, cf, eventsQueueId);
 
   const assetsJwt = await uploadAssets(ctx, cf, N.apiWorker);
+  const headers = await headersRules(ctx);
 
   await step(ctx, 'api-worker', 'Deploy dashboard worker', async () => {
     // The InboxHub class needs a one-time "new class" migration; the API
@@ -584,6 +596,7 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
         config: {
           not_found_handling: 'single-page-application',
           run_worker_first: ['/api/*'],
+          ...(headers ? { _headers: headers } : {}),
         },
       },
     });

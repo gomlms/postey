@@ -1,0 +1,12 @@
+# Security headers for every dashboard asset. The dashboard renders hostile
+# inbound HTML inline (lib/email-view.tsx), so DOMPurify is not the only
+# line of defence: scripts load only from this origin, nothing can frame the
+# dashboard, and forms can't post elsewhere. Styles stay 'unsafe-inline'
+# because email bodies and CodeMirror use inline styles; images allow https:
+# because "Show images" loads a message's remote images on request.
+# /api/* responses come from the worker, which sets its own headers.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://postey.app; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin

@@ -691,7 +691,11 @@ app.post(
     z.object({
       address_id: z.string().min(1),
       to: z.array(z.string().email()).min(1).max(10),
-      subject: z.string().min(1).max(998),
+      subject: z
+        .string()
+        .min(1)
+        .max(998)
+        .refine((v) => !/[\r\n\0]/.test(v), 'must not contain line breaks'),
       text: z.string().min(1).max(500_000),
       attachments: attachmentsInput,
     })
@@ -862,7 +866,9 @@ app.post(
     }
 
     const fromEmail = `${inbound.local_part}@${inbound.domain_name}`;
-    const subject = /^re:/i.test(inbound.subject) ? inbound.subject : `Re: ${inbound.subject}`;
+    // The received subject can decode to text with line breaks: fold them.
+    const original = inbound.subject.replace(/[\r\n\0]+/g, ' ');
+    const subject = /^re:/i.test(original) ? original : `Re: ${original}`;
     const threadHeaders = replyThreadHeaders(inbound);
     const id = newId('msg');
     const now = Date.now();

@@ -79,68 +79,66 @@ export async function createSession(c: Ctx, userId: string): Promise<void> {
 }
 
 /* ── sign-in throttling ─────────────────────────────────────────────
- * Failed sign-ins are counted per IP and per email in the settings table
- * over a 15-minute window. Past the limit, sign-in answers 429 without
- * checking the password at all - so guessing costs the attacker time
- * instead of costing this worker PBKDF2 runs. */
+ * Sign-in attempts are counted per IP and per email+IP in the settings
+ * table over a 15-minute window. An attempt is counted BEFORE the password
+ * is checked, in one atomic upsert, so parallel guesses can't all slip in
+ * under the limit. Past the limit, sign-in answers 429 without checking the
+ * password - guessing costs the attacker time, not this worker PBKDF2 runs.
+ * There is deliberately no per-email-only block: anyone who knows the
+ * operator's email could otherwise keep them locked out from anywhere. */
 const LOGIN_WINDOW_MS = 15 * 60_000;
-const LOGIN_LIMIT = { ip: 20, email: 10 } as const;
+const LOGIN_LIMIT = { ip: 20, emailIp: 10 } as const;
 
-type Failures = { n: number; first: number };
-
-async function readFailures(env: Bindings, key: string): Promise<Failures | null> {
-  const row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?')
-    .bind(key)
-    .first<{ value: string }>();
-  if (!row) return null;
-  try {
-    const f = JSON.parse(row.value) as Failures;
-    return Date.now() - f.first < LOGIN_WINDOW_MS ? f : null;
-  } catch {
-    return null;
-  }
-}
-
-const failKeys = (ip: string, email: string): { ip: string; email: string } => ({
+const attemptKeys = (ip: string, email: string): { ip: string; emailIp: string } => ({
   ip: `login_fail:ip:${ip}`,
-  email: `login_fail:email:${email}`,
+  emailIp: `login_fail:email_ip:${email}|${ip}`,
 });
 
-/** Minutes until sign-in is allowed again, or 0 when it is allowed now. */
-export async function loginBlockedFor(env: Bindings, ip: string, email: string): Promise<number> {
-  const keys = failKeys(ip, email);
-  const [byIp, byEmail] = await Promise.all([
-    readFailures(env, keys.ip),
-    readFailures(env, keys.email),
+/** Counts one attempt against `key` and returns the window's count and start.
+ *  A window older than LOGIN_WINDOW_MS starts over at 1. */
+async function countAttempt(
+  env: Bindings,
+  key: string,
+  now: number
+): Promise<{ n: number; first: number }> {
+  const row = await env.DB.prepare(
+    `INSERT INTO settings (key, value) VALUES (?1, json_object('n', 1, 'first', ?2))
+     ON CONFLICT(key) DO UPDATE SET value = CASE
+       WHEN ?2 - CAST(json_extract(settings.value, '$.first') AS INTEGER) >= ?3
+         THEN json_object('n', 1, 'first', ?2)
+       ELSE json_set(settings.value, '$.n', CAST(json_extract(settings.value, '$.n') AS INTEGER) + 1)
+     END
+     RETURNING CAST(json_extract(value, '$.n') AS INTEGER) AS n,
+               CAST(json_extract(value, '$.first') AS INTEGER) AS first`
+  )
+    .bind(key, now, LOGIN_WINDOW_MS)
+    .first<{ n: number; first: number }>();
+  return row ?? { n: 1, first: now };
+}
+
+/** Counts this sign-in attempt. Returns the minutes until sign-in is allowed
+ *  again when it is over a limit, or 0 when it may go ahead. */
+export async function takeLoginAttempt(env: Bindings, ip: string, email: string): Promise<number> {
+  const keys = attemptKeys(ip, email);
+  const now = Date.now();
+  const [byIp, byEmailIp] = await Promise.all([
+    countAttempt(env, keys.ip, now),
+    countAttempt(env, keys.emailIp, now),
   ]);
   const over = [
-    byIp && byIp.n >= LOGIN_LIMIT.ip ? byIp : null,
-    byEmail && byEmail.n >= LOGIN_LIMIT.email ? byEmail : null,
-  ].filter((f): f is Failures => f !== null);
+    byIp.n > LOGIN_LIMIT.ip ? byIp : null,
+    byEmailIp.n > LOGIN_LIMIT.emailIp ? byEmailIp : null,
+  ].filter((f): f is { n: number; first: number } => f !== null);
   if (over.length === 0) return 0;
   const until = Math.max(...over.map((f) => f.first + LOGIN_WINDOW_MS));
-  return Math.max(1, Math.ceil((until - Date.now()) / 60_000));
+  return Math.max(1, Math.ceil((until - now) / 60_000));
 }
 
-export async function recordLoginFailure(env: Bindings, ip: string, email: string): Promise<void> {
-  const keys = failKeys(ip, email);
-  const now = Date.now();
-  await Promise.all(
-    [keys.ip, keys.email].map(async (key) => {
-      const f = await readFailures(env, key);
-      const next: Failures = f ? { n: f.n + 1, first: f.first } : { n: 1, first: now };
-      await env.DB.prepare(
-        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-      )
-        .bind(key, JSON.stringify(next))
-        .run();
-    })
-  );
-}
-
-export async function clearLoginFailures(env: Bindings, email: string): Promise<void> {
+/** A successful sign-in clears its email+IP count. The IP count stays, so
+ *  one valid account can't be used to reset guessing against others. */
+export async function clearLoginAttempts(env: Bindings, ip: string, email: string): Promise<void> {
   await env.DB.prepare('DELETE FROM settings WHERE key = ?')
-    .bind(`login_fail:email:${email}`)
+    .bind(attemptKeys(ip, email).emailIp)
     .run();
 }
 

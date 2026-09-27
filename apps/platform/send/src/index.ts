@@ -15,6 +15,7 @@ import {
   newId,
   parseAddress,
   renderTemplate,
+  HEADER_BREAK,
   replyThreadHeaders,
   sendEmailSchema,
   sha256Hex,
@@ -138,6 +139,10 @@ async function handleSend(c: AppCtx): Promise<Response> {
     text = text ?? (tpl.text ? renderTemplate(tpl.text, vars) : undefined);
   }
   if (!subject) return c.json({ error: 'subject is required' }, 422);
+  // A template variable can carry a line break into the subject.
+  if (HEADER_BREAK.test(subject)) {
+    return c.json({ error: 'subject must not contain line breaks' }, 422);
+  }
   if (!html && !text) return c.json({ error: 'One of html or text is required' }, 422);
 
   /* Recipients: dedupe across to/cc/bcc, cap 50 (Email Service limit). */
@@ -844,7 +849,9 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
   }
 
   const fromEmail = `${inbound.local_part}@${inbound.domain_name}`;
-  const subject = /^re:/i.test(inbound.subject) ? inbound.subject : `Re: ${inbound.subject}`;
+  // The received subject can decode to text with line breaks: fold them.
+  const original = inbound.subject.replace(/[\r\n\0]+/g, ' ');
+  const subject = /^re:/i.test(original) ? original : `Re: ${original}`;
   const threadHeaders = replyThreadHeaders(inbound);
   const now = Date.now();
   const escapeHtml = (s: string): string =>

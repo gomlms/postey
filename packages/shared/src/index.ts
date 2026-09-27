@@ -20,10 +20,26 @@ export async function sha256Hex(input: string): Promise<string> {
 
 /* ── send API (Resend-compatible surface) ────────────────────────── */
 
+/** A value that ends up in a mail header. A line break (or NUL) would let
+ *  the caller start a new header or the body, so it's refused outright
+ *  rather than left to the provider. */
+export const HEADER_BREAK = /[\r\n\0]/;
+const singleLine = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .refine((v) => !HEADER_BREAK.test(v), 'must not contain line breaks');
+/** RFC 5322 field name: printable ASCII, no colon or space. */
+const headerName = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[!-9;-~]+$/, 'must be a valid header name');
+
 /** "Name <a@b.c>" or bare address or {email,name} - normalized by parseAddress. */
 const addressInput = z.union([
-  z.string().min(3).max(320),
-  z.object({ email: z.string().email(), name: z.string().max(200).optional() }),
+  singleLine(320).pipe(z.string().min(3)),
+  z.object({ email: z.string().email(), name: singleLine(200).optional() }),
 ]);
 
 const recipients = z.union([z.string().email(), z.array(z.string().email()).min(1).max(50)]);
@@ -35,15 +51,15 @@ export const sendEmailSchema = z.object({
   bcc: recipients.optional(),
   reply_to: z.union([z.string().email(), z.array(z.string().email()).max(1)]).optional(),
   /** Optional when template_id is set and the template supplies one. */
-  subject: z.string().min(1).max(998).optional(),
+  subject: singleLine(998).pipe(z.string().min(1)).optional(),
   html: z.string().max(2_000_000).optional(),
   text: z.string().max(2_000_000).optional(),
-  headers: z.record(z.string().max(2048)).optional(),
+  headers: z.record(headerName, singleLine(2048)).optional(),
   template_id: z.string().max(64).optional(),
   variables: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
   scheduled_at: z.string().datetime({ offset: true }).optional(),
   tags: z
-    .array(z.object({ name: z.string().max(64), value: z.string().max(256) }))
+    .array(z.object({ name: singleLine(64), value: singleLine(256) }))
     .max(10)
     .optional(),
   /** Resend-compatible: base64 content. Total decoded size capped at 4 MiB
@@ -51,11 +67,11 @@ export const sendEmailSchema = z.object({
   attachments: z
     .array(
       z.object({
-        filename: z.string().min(1).max(255),
+        filename: singleLine(255).pipe(z.string().min(1)),
         content: z.string().min(1).max(5_600_000),
-        content_type: z.string().max(200).optional(),
+        content_type: singleLine(200).optional(),
         disposition: z.enum(['attachment', 'inline']).optional(),
-        content_id: z.string().max(200).optional(),
+        content_id: singleLine(200).optional(),
       })
     )
     .max(10)
@@ -169,7 +185,7 @@ export type EventType = (typeof EVENT_TYPES)[number];
 export const SUPPRESSION_REASONS = ['hard_bounce', 'complaint', 'manual', 'unsubscribe'] as const;
 export type SuppressionReason = (typeof SUPPRESSION_REASONS)[number];
 
-/** Outbound webhook payload shape (signed with Postey-Signature: sha256=<hmac>). */
+/** Outbound webhook payload shape (signed: see webhookSignatureHeaders). */
 export interface WebhookEvent {
   type: `email.${EventType}`;
   created_at: string;
@@ -247,6 +263,22 @@ export interface EmailBinding {
       contentId?: string;
     }[];
   }): Promise<{ messageId?: string }>;
+}
+
+/** Signing headers for one webhook request. Postey-Signature-V2 covers a
+ *  timestamp as well as the body, so a receiver that checks
+ *  Postey-Timestamp is recent can reject a captured request replayed later.
+ *  Postey-Signature (body only) stays for receivers that already verify it. */
+export async function webhookSignatureHeaders(
+  secret: string,
+  body: string
+): Promise<Record<string, string>> {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  return {
+    'Postey-Timestamp': timestamp,
+    'Postey-Signature': await signWebhook(secret, body),
+    'Postey-Signature-V2': await signWebhook(secret, `${timestamp}.${body}`),
+  };
 }
 
 export async function signWebhook(secret: string, body: string): Promise<string> {
@@ -358,7 +390,7 @@ async function postWebhook(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Postey-Signature': await signWebhook(hook.secret, body),
+        ...(await webhookSignatureHeaders(hook.secret, body)),
         'Postey-Event': type,
         'Postey-Event-Id': eventId,
       },

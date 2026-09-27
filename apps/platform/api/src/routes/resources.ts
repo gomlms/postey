@@ -7,7 +7,7 @@ import {
   newId,
   randomHex,
   sha256Hex,
-  signWebhook,
+  webhookSignatureHeaders,
   SUPPRESSION_REASONS,
   type WebhookEvent,
 } from '@postey/shared';
@@ -350,7 +350,7 @@ function sampleWebhookEvent(type: string): WebhookEvent {
 }
 
 /* One signed delivery to the endpoint, exactly as the live dispatchers send
- * it (Postey-Signature over the raw body + Postey-Event), but a single
+ * it (timestamped signature headers + Postey-Event), but a single
  * attempt with the requester watching - no retries. Recorded in the
  * delivery log so the ticks and drawer history show it. */
 app.post('/webhooks/:id/test', async (c) => {
@@ -379,7 +379,7 @@ app.post('/webhooks/:id/test', async (c) => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Postey-Signature': await signWebhook(hook.secret, body),
+        ...(await webhookSignatureHeaders(hook.secret, body)),
         'Postey-Event': eventType,
       },
       body,

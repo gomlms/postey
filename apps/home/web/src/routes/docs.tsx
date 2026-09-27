@@ -255,20 +255,26 @@ function DocsPage(): ReactElement {
           <P>
             Every delivery carries <Mono>Postey-Event</Mono> (the event name),{' '}
             <Mono>Postey-Event-Id</Mono> (the same on every retry of one event, for de-duplicating),
-            and <Mono>Postey-Signature</Mono>: <Mono>sha256=</Mono> + HMAC-SHA256 of the raw request
-            body, hex-encoded, keyed with the endpoint's secret. Verify against the raw bytes before
-            parsing:
+            <Mono>Postey-Timestamp</Mono> (Unix seconds) and <Mono>Postey-Signature-V2</Mono>:{' '}
+            <Mono>sha256=</Mono> + HMAC-SHA256 of <Mono>timestamp.body</Mono> (the timestamp, a dot,
+            then the raw request body), hex-encoded, keyed with the endpoint's secret. Verify
+            against the raw bytes before parsing, and reject timestamps more than 5 minutes old so a
+            captured request can't be replayed. <Mono>Postey-Signature</Mono> (the body alone) is
+            still sent for existing receivers:
           </P>
           <Code>{`import { createHmac, timingSafeEqual } from "node:crypto";
 
-function verifyPostey(rawBody, signatureHeader) {
+function verifyPostey(rawBody, timestamp, signature) {
+  const ts = Number(timestamp);
+  if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300) return false;
   const expected = "sha256=" +
     createHmac("sha256", process.env.POSTEY_WEBHOOK_SECRET)
-      .update(rawBody, "utf8").digest("hex");
-  const got = Buffer.from(signatureHeader ?? "");
+      .update(\`\${timestamp}.\${rawBody}\`, "utf8").digest("hex");
+  const got = Buffer.from(signature ?? "");
   const want = Buffer.from(expected);
   return got.length === want.length && timingSafeEqual(got, want);
-}`}</Code>
+}
+// verifyPostey(rawBody, req.get("Postey-Timestamp"), req.get("Postey-Signature-V2"))`}</Code>
 
           <H2 id="inbox">Inbox setup</H2>
           <P>

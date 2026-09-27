@@ -30,11 +30,15 @@ const VERIFY_SNIPPETS: Record<VerifyLang, string> = {
 
 // Set POSTEY_WEBHOOK_SECRET to this endpoint's signing secret (above).
 // Verify against the RAW body - parse JSON only after this passes.
-function verifyPostey(rawBody, signatureHeader) {
+// The signature covers the timestamp, so a replayed request fails once
+// it is more than 5 minutes old.
+function verifyPostey(rawBody, timestampHeader, signatureHeader) {
+  const ts = Number(timestampHeader);
+  if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300) return false;
   const expected =
     "sha256=" +
     createHmac("sha256", process.env.POSTEY_WEBHOOK_SECRET)
-      .update(rawBody, "utf8")
+      .update(\`\${timestampHeader}.\${rawBody}\`, "utf8")
       .digest("hex");
   const got = Buffer.from(signatureHeader ?? "");
   const want = Buffer.from(expected);
@@ -43,29 +47,34 @@ function verifyPostey(rawBody, signatureHeader) {
 
 // Express example:
 // app.post("/webhooks/postey", express.raw({ type: "*/*" }), (req, res) => {
-//   if (!verifyPostey(req.body, req.get("Postey-Signature")))
+//   if (!verifyPostey(req.body, req.get("Postey-Timestamp"), req.get("Postey-Signature-V2")))
 //     return res.sendStatus(401);
 //   const event = JSON.parse(req.body);
 //   // event.type: "email.delivered" | "email.bounced" | ...
 //   // event.data: { message_id, subject, from, recipient?, tags? }
 //   res.sendStatus(200);
 // });`,
-  python: `import hmac, hashlib, os
+  python: `import hmac, hashlib, os, time
 
 # Set POSTEY_WEBHOOK_SECRET to this endpoint's signing secret (above).
 # Verify against the RAW body bytes - parse JSON only after this passes.
-def verify_postey(raw_body: bytes, signature_header: str | None) -> bool:
+# The signature covers the timestamp, so a replayed request fails once
+# it is more than 5 minutes old.
+def verify_postey(raw_body: bytes, timestamp: str | None, signature: str | None) -> bool:
+    if not timestamp or not timestamp.isdigit() or abs(time.time() - int(timestamp)) > 300:
+        return False
     expected = "sha256=" + hmac.new(
         os.environ["POSTEY_WEBHOOK_SECRET"].encode(),
-        raw_body,
+        timestamp.encode() + b"." + raw_body,
         hashlib.sha256,
     ).hexdigest()
-    return hmac.compare_digest(signature_header or "", expected)
+    return hmac.compare_digest(signature or "", expected)
 
 # Flask example:
 # @app.post("/webhooks/postey")
 # def postey_webhook():
-#     if not verify_postey(request.get_data(), request.headers.get("Postey-Signature")):
+#     h = request.headers
+#     if not verify_postey(request.get_data(), h.get("Postey-Timestamp"), h.get("Postey-Signature-V2")):
 #         return "", 401
 #     event = request.get_json()  # {"type": "email.bounced", "data": {...}}
 #     return "", 200`,
@@ -291,11 +300,13 @@ function WebhookDrawer({
         <DrawerSection title="Signing secret">
           <SecretRow secret={h.secret} />
           <p className="mt-2 text-[11px] leading-relaxed text-ink-soft">
-            Every delivery carries a{' '}
-            <code className="font-mono text-[10.5px]">Postey-Signature</code> header: HMAC-SHA256 of
-            the raw body with this secret, hex, prefixed{' '}
-            <code className="font-mono text-[10.5px]">sha256=</code> (plus a{' '}
-            <code className="font-mono text-[10.5px]">Postey-Event</code> header naming the event).
+            Every delivery carries <code className="font-mono text-[10.5px]">Postey-Timestamp</code>{' '}
+            (Unix seconds) and <code className="font-mono text-[10.5px]">Postey-Signature-V2</code>:{' '}
+            <code className="font-mono text-[10.5px]">sha256=</code> + HMAC-SHA256 of{' '}
+            <code className="font-mono text-[10.5px]">timestamp.body</code> with this secret, hex.
+            Reject requests whose timestamp is more than 5 minutes old. The older{' '}
+            <code className="font-mono text-[10.5px]">Postey-Signature</code> (body only) is still
+            sent.
           </p>
         </DrawerSection>
         <DrawerSection title="Verify incoming requests">
@@ -524,7 +535,8 @@ function WebhooksPage(): ReactElement {
             {editing === 'new' && (
               <p className="text-xs leading-relaxed text-ink-soft">
                 A signing secret is generated on create and shown in the endpoint's details - verify
-                the <code className="font-mono text-[11px]">Postey-Signature</code> header with it.
+                the <code className="font-mono text-[11px]">Postey-Signature-V2</code> header with
+                it.
               </p>
             )}
             <ErrorNote error={save.error} />

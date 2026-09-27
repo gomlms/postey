@@ -27,7 +27,9 @@ let pass: { allowRemote: boolean; local: Set<string>; blocked: number } = {
 const REMOTE = /^https?:/i;
 
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-  if (node.tagName === 'A' && node.hasAttribute('href')) {
+  // <area href> navigates like a link, so it opens in a new tab too - never
+  // in the dashboard's own tab.
+  if ((node.tagName === 'A' || node.tagName === 'AREA') && node.hasAttribute('href')) {
     node.setAttribute('target', '_blank');
     node.setAttribute('rel', 'noopener noreferrer');
   }
@@ -51,7 +53,15 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
   const style = node.getAttribute?.('style');
   if (style) {
-    if (/url\s*\(|expression\s*\(|@import|behavior\s*:|-moz-binding/i.test(style)) {
+    /* Anything that can fetch a resource drops the whole style: url() and
+     * its siblings image-set(), image(), cross-fade(), element(), any
+     * absolute URL (image-set accepts bare strings), and backslash escapes
+     * (u\72l( spells url( past a plain pattern). */
+    if (
+      /url\s*\(|image-set|image\s*\(|cross-fade|element\s*\(|expression\s*\(|@import|behavior\s*:|-moz-binding|\/\/|\\/i.test(
+        style
+      )
+    ) {
       node.removeAttribute('style');
     } else if (/(^|;)\s*(position|z-index)\s*:/i.test(style)) {
       node.setAttribute(
