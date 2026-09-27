@@ -63,6 +63,13 @@ export async function handleEmailEvents(
   ctx: ExecutionContext
 ): Promise<void> {
   for (const msg of batch.messages) {
+    // Nothing to process: acknowledge it rather than retry it into the
+    // dead-letter queue.
+    if (!msg.body || typeof msg.body !== 'object') {
+      console.warn('queue message without a body, dropped', msg.id);
+      msg.ack();
+      continue;
+    }
     // The same queue carries webhook jobs (see fanOutWebhook in shared).
     if (isWebhookJob(msg.body)) {
       try {
@@ -77,7 +84,9 @@ export async function handleEmailEvents(
       await handleOne(msg.body as EmailSendingEvent, env, ctx);
       msg.ack();
     } catch (err) {
-      console.error('email event failed:', err);
+      // After the consumer's last retry the event moves to the dead-letter
+      // queue (<instance>-events-dlq), where it stays for inspection.
+      console.error(`email event failed (attempt ${msg.attempts}):`, err);
       msg.retry({ delaySeconds: 60 });
     }
   }
@@ -242,14 +251,24 @@ async function rollUpMessageStatus(env: Bindings, messageId: string, now: number
   const delivered = count('delivered');
   const negative = count('bounced') + count('failed');
   let status: string | null = null;
-  if (total > 0 && delivered === total) status = 'delivered';
+  // Every recipient was refused by Cloudflare (rejected events land as
+  // 'suppressed'): the message was never going to arrive.
+  if (total === 0 && rows.length > 0) status = 'rejected';
+  else if (total > 0 && delivered === total) status = 'delivered';
   else if (delivered > 0 && negative > 0) status = 'partial';
   else if (negative > 0 && count('sent') === 0 && count('queued') === 0) {
     status = count('bounced') > 0 ? 'bounced' : 'failed';
   }
   if (status) {
     await env.DB.prepare(
-      "UPDATE messages SET status = ?, completed_at = ? WHERE id = ? AND status IN ('sent', 'partial', 'delivered', 'bounced')"
+      /* 'sending' too: a send Cloudflare accepted whose recording failed
+       * still gets its real outcome. So does one the nightly sweep marked
+       * E_STUCK, which also drops that marker. SET reads the old row. */
+      `UPDATE messages SET status = ?, completed_at = ?,
+         error_code = CASE WHEN error_code = 'E_STUCK' THEN NULL ELSE error_code END,
+         error_message = CASE WHEN error_code = 'E_STUCK' THEN NULL ELSE error_message END
+       WHERE id = ? AND (status IN ('sent', 'sending', 'partial', 'delivered', 'bounced')
+         OR (status = 'failed' AND error_code = 'E_STUCK'))`
     )
       .bind(status, now, messageId)
       .run();

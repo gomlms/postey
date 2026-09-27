@@ -26,7 +26,7 @@ import { domainsRoute } from './routes/domains';
 import { messagesRoute } from './routes/messages';
 import { inboxRoute } from './routes/inbox';
 import { runBackup } from './lib/backup';
-import { pruneHistory } from './lib/retention';
+import { flagStuckSends, pruneHistory } from './lib/retention';
 import { resumeInboxPurges } from './lib/inbox-purge';
 
 export { InboxHub } from './lib/inbox-hub';
@@ -196,8 +196,12 @@ app.notFound((c) => {
   return c.json({ error: 'Not found' }, 404);
 });
 app.onError((err, c) => {
-  console.error('Unhandled error:', err);
-  return c.json({ error: 'Internal server error' }, 500);
+  /* The request id (Cloudflare's ray id) is in the response and in the
+   * log line, so a failure someone reports can be found in Workers Logs. */
+  const requestId = c.req.header('cf-ray') ?? crypto.randomUUID();
+  console.error(`[${requestId}] Unhandled error on ${c.req.method} ${c.req.path}:`, err);
+  c.header('X-Request-Id', requestId);
+  return c.json({ error: 'Internal server error', request_id: requestId }, 500);
 });
 
 export type AppType = typeof routes;
@@ -217,6 +221,11 @@ export default {
         .catch((err) => console.error('pruning failed:', err))
     );
     ctx.waitUntil(resumeInboxPurges(env).catch((err) => console.error('inbox purge failed:', err)));
+    ctx.waitUntil(
+      flagStuckSends(env)
+        .then((n) => n && console.warn(`marked ${n} stuck send(s) failed (E_STUCK)`))
+        .catch((err) => console.error('stuck-send sweep failed:', err))
+    );
     ctx.waitUntil(sweepAuth(env).catch((err) => console.error('auth sweep failed:', err)));
   },
 };

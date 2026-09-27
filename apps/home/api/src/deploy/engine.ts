@@ -76,6 +76,8 @@ export function instanceNames(instance: string) {
     /** Legacy send queue - no longer provisioned, still torn down on destroy. */
     queue: `${instance}-send-queue`,
     eventsQueue: `${instance}-events-queue`,
+    /** Events that failed every retry land here instead of vanishing. */
+    eventsDlq: `${instance}-events-dlq`,
   };
 }
 
@@ -285,29 +287,36 @@ async function ensureQueue(
   });
 }
 
+/** Attaches (or updates) the worker as the queue's consumer. Updating
+ *  matters: an instance deployed before the dead-letter queue existed
+ *  already has a consumer, and only a PUT gives it the DLQ. */
 async function attachConsumer(
   ctx: EngineCtx,
   cf: Cf,
   queueId: string,
-  scriptName: string
+  scriptName: string,
+  deadLetterQueue: string
 ): Promise<void> {
   const base = `/accounts/${ctx.accountId}/queues/${queueId}/consumers`;
   const list = await cf('GET', base).catch(() => null);
   const consumers = (Array.isArray(list) ? list : (list?.consumers ?? [])) as {
+    consumer_id?: string;
     script?: string;
     script_name?: string;
   }[];
-  if (consumers.some((cn) => (cn.script ?? cn.script_name) === scriptName)) return;
-  await cf(
-    'POST',
-    base,
-    {
-      script_name: scriptName,
-      type: 'worker',
-      settings: { batch_size: 10, max_retries: 5, max_wait_time_ms: 2000 },
-    },
-    { tolerate: [100109, 10023] } // consumer-already-exists flavors
-  );
+  const body = {
+    script_name: scriptName,
+    type: 'worker',
+    dead_letter_queue: deadLetterQueue,
+    settings: { batch_size: 10, max_retries: 5, max_wait_time_ms: 2000 },
+  };
+  const existing = consumers.find((cn) => (cn.script ?? cn.script_name) === scriptName);
+  if (existing?.consumer_id) {
+    await cf('PUT', `${base}/${existing.consumer_id}`, body);
+    return;
+  }
+  if (existing) return;
+  await cf('POST', base, body, { tolerate: [100109, 10023] }); // consumer-already-exists flavors
 }
 
 const EMAIL_EVENTS = [
@@ -411,7 +420,13 @@ async function uploadWorker(
   const fd = new FormData();
   // keep_bindings: uploads replace the ENTIRE binding set - without it every
   // update drops the worker's secrets (CLAIM_TOKEN and friends).
-  const withKeep = { ...metadata, keep_bindings: ['secret_text', 'secret_key'] };
+  // observability: Workers Logs, so a failure is still readable in the
+  // Cloudflare dashboard after the fact, not only on a live tail.
+  const withKeep = {
+    observability: { enabled: true },
+    ...metadata,
+    keep_bindings: ['secret_text', 'secret_key'],
+  };
   fd.append(
     'metadata',
     new Blob([JSON.stringify(withKeep)], { type: 'application/json' }),
@@ -528,6 +543,14 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
     'Create delivery-events queue'
   );
 
+  await ensureQueue(
+    ctx,
+    cf,
+    N.eventsDlq,
+    'events-dlq',
+    'Create dead-letter queue for delivery events'
+  );
+
   await step(ctx, 'send-worker', 'Deploy send worker', async () => {
     await uploadWorker(ctx, cf, N.sendWorker, await ctx.artifacts.sendWorker(), {
       main_module: 'worker.js',
@@ -543,7 +566,7 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
         { type: 'queue', name: 'WEBHOOKS', queue_name: N.eventsQueue },
       ],
     });
-    await attachConsumer(ctx, cf, eventsQueueId, N.sendWorker);
+    await attachConsumer(ctx, cf, eventsQueueId, N.sendWorker, N.eventsDlq);
     // Legacy cleanup: instances deployed before v0.0.25 had a send queue
     // (delivery is inline now). Best-effort delete on update - any jobs
     // still in it are already stranded; the new worker ignores them.
@@ -610,6 +633,9 @@ export async function provisionInstance(ctx: EngineCtx): Promise<ProvisionResult
     await uploadWorker(ctx, cf, N.inboundWorker, await ctx.artifacts.inboundWorker(), {
       main_module: 'worker.js',
       compatibility_date: '2026-08-01',
+      // Parsing a large, hostile message is bounded work: a runaway parse
+      // stops here instead of running as long as the platform allows.
+      limits: { cpu_ms: 60_000 },
       bindings: [
         { type: 'd1', name: 'DB', id: d1Id },
         { type: 'r2_bucket', name: 'BODIES', bucket_name: N.bucket },
@@ -922,7 +948,7 @@ export async function destroyInstance(ctx: DestroyCtx): Promise<DestroyResult> {
 
   await step(ctx, 'queue-teardown', 'Delete queues', async () => {
     const rows = await listQueues(ctx, cf);
-    for (const name of [N.queue, N.eventsQueue]) {
+    for (const name of [N.queue, N.eventsQueue, N.eventsDlq]) {
       const hit = rows.find((q) => q.queue_name === name);
       if (hit) {
         await cf('DELETE', `/accounts/${ctx.accountId}/queues/${hit.queue_id}`, undefined, {

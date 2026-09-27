@@ -25,6 +25,7 @@ queue = "postey-events-dev"
 max_batch_size = 20
 max_retries = 3
 max_batch_timeout = 2
+dead_letter_queue = "postey-events-dlq-dev"
 
 # Local dev simulates sends unless remote = true is added.
 # Webhook jobs ride the events queue; the send worker consumes them.

@@ -8,6 +8,15 @@ ships separately and is not listed here.
 
 ### Fixed
 
+- Emails stuck in "sending" (their request stopped before Cloudflare's answer was recorded) are marked failed with `E_STUCK` overnight, so they leave the Overview's in-flight count and the log says what happened. They may have been sent, so a retry with the same Idempotency-Key answers 409 `outcome_unknown` instead of sending again; a delivery event that arrives later still sets the real status.
+- An email whose every recipient was rejected by Cloudflare now shows as rejected instead of staying "sent", and a send whose recording failed still picks up its delivery outcome.
+- Delivery events that fail every retry go to a dead-letter queue (`<instance>-events-dlq`) instead of being dropped, so a database outage no longer loses bounces and complaints. Takes effect with the next update from postey.app.
+- The same inbound message delivered twice at the same moment is stored once, not twice with two webhooks.
+- An attachment that fails to store fails the whole message, so the sending server retries it, instead of storing the mail without it. Mail with more than 20 attachments keeps the first 20 and logs the rest.
+- A hostile HTML-only email can no longer tie up the inbound worker for minutes: tag stripping is linear, snippets read only the start of the HTML, and messages over Email Routing's 25 MB limit are refused before parsing. The inbound worker also gets a 60-second CPU limit with the next update from postey.app.
+- The live inbox reconnects as soon as you're back online or return to the tab, even after giving up while offline, and refreshes the inbox on every reconnect so mail that arrived meanwhile appears.
+- Server errors carry a request id in the response, the log line and the dashboard's error message, and all three workers send their logs to Workers Logs (with the next update from postey.app), so a failure can be looked up after it happened.
+
 - The Destroy dialog covers the whole page. It used to be clipped inside the sidebar; it now also keeps keyboard focus inside and closes with Escape.
 - The Inbox shows an error with a Try again button when the list can't load, instead of saying there's no mail.
 - A page that fails shows an error in place of that page, and the sidebar keeps working. If the dashboard was updated while a tab was open and a page's file is gone, the tab reloads once to pick up the new version. Unknown paths show a not-found page.

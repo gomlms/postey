@@ -30,6 +30,11 @@ type Bindings = {
   WEBHOOKS?: Queue<WebhookJob>;
 };
 
+/** Email Routing's own per-message limit. */
+const MAX_RAW_BYTES = 25 * 1024 * 1024;
+/** Attachments stored per message (inbox/<id>/att/0..19). */
+const MAX_ATTACHMENTS = 20;
+
 export default {
   async email(
     message: ForwardableEmailMessage,
@@ -92,6 +97,12 @@ async function storeInbound(
   ctx: ExecutionContext,
   meta: { to: string; from: string; address: { id: string; domain_id: string } }
 ): Promise<void> {
+  /* Email Routing caps messages at 25 MiB; anything claiming more is
+   * refused before it's buffered and parsed in the worker's memory. */
+  if (message.rawSize > MAX_RAW_BYTES) {
+    message.setReject('Message too large (limit 25 MB)');
+    return;
+  }
   const parsed = await PostalMime.parse(message.raw);
   const now = Date.now();
   const id = newId('inb');
@@ -175,8 +186,16 @@ async function storeInbound(
     disposition: string;
     content_id: string | null;
   }[] = [];
-  for (const [i, att] of (parsed.attachments ?? []).entries()) {
-    if (i >= 20) break; // manifest stays bounded; 20 parts is already absurd
+  const parts = parsed.attachments ?? [];
+  if (parts.length > MAX_ATTACHMENTS) {
+    // The manifest stays bounded; say so rather than dropping them silently.
+    console.warn(
+      `inbound ${id}: kept the first ${MAX_ATTACHMENTS} of ${parts.length} attachments`,
+      parsed.messageId
+    );
+  }
+  for (const [i, att] of parts.entries()) {
+    if (i >= MAX_ATTACHMENTS) break;
     const key = `inbox/${id}/att/${i}`;
     const content =
       typeof att.content === 'string' ? new TextEncoder().encode(att.content) : att.content;
@@ -193,7 +212,12 @@ async function storeInbound(
         content_id: att.contentId?.replace(/^<|>$/g, '') ?? null,
       });
     } catch (err) {
-      console.error(`attachment ${i} store failed:`, err);
+      /* Storing the mail without one of its attachments would hand the
+       * webhook an incomplete set with nothing to say so. Fail instead: the
+       * sending server retries the whole message. */
+      console.error(`inbound ${id}: attachment ${i} store failed`, err);
+      await env.BODIES.delete(attachments.map((a) => a.key)).catch(() => undefined);
+      throw err;
     }
   }
 
@@ -204,12 +228,20 @@ async function storeInbound(
   // Replies go to Reply-To when the sender set one (contact forms, help
   // desks, noreply@ senders).
   const replyTo = parsed.replyTo?.find((a) => a.address)?.address?.toLowerCase() ?? null;
+  /* One statement: the row goes in only if no copy with the same
+   * Message-ID is stored for this address. Two concurrent retries of one
+   * message can both pass the check above; only one of them inserts here. */
+  const messageIdHeader = parsed.messageId ?? null;
+  let inserted = true;
   try {
-    await env.DB.prepare(
+    const res = await env.DB.prepare(
       `INSERT INTO inbox_messages (id, thread_id, address_id, domain_id, from_email, from_name, to_email,
          subject, snippet, body_r2_key, message_id_header, references_header,
          reply_to_message_id, reply_to_email, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE ? IS NULL OR NOT EXISTS (
+         SELECT 1 FROM inbox_messages WHERE message_id_header = ? AND address_id = ?
+       )`
     )
       .bind(
         id,
@@ -222,17 +254,26 @@ async function storeInbound(
         parsed.subject ?? '(no subject)',
         snippet || null,
         bodyKey,
-        parsed.messageId ?? null,
+        messageIdHeader,
         parsed.references?.trim().slice(0, 4000) || null,
         parentId,
         replyTo && replyTo !== fromEmail ? replyTo : null,
-        now
+        now,
+        messageIdHeader,
+        messageIdHeader,
+        meta.address.id
       )
       .run();
+    inserted = (res.meta.changes ?? 0) > 0;
   } catch (err) {
     // Nothing points at the objects written above; don't leave them behind.
     await env.BODIES.delete([bodyKey, ...attachments.map((a) => a.key)]).catch(() => undefined);
     throw err;
+  }
+  if (!inserted) {
+    // A concurrent delivery of the same message stored it first.
+    await env.BODIES.delete([bodyKey, ...attachments.map((a) => a.key)]).catch(() => undefined);
+    return;
   }
 
   // Open dashboard tabs refresh their inbox; never blocks storing the mail.
@@ -248,7 +289,8 @@ async function storeInbound(
   /* Full-fidelity webhook: receivers get the parsed text (capped) and the
    * attachment manifest inline, so acting on a reply needs no fetch back.
    * html stays behind GET /api/replies/:id - it can be arbitrarily large. */
-  const webhookText = text ?? (html ? stripTags(html).replace(/\s+/g, ' ').trim() : '');
+  const webhookText =
+    text ?? (html ? stripTags(html.slice(0, 256_000)).replace(/\s+/g, ' ').trim() : '');
   // After the insert, nothing may fail the handler: the mail is stored, so
   // an error here must not turn into a bounce (and a duplicate on resend).
   ctx.waitUntil(
@@ -270,7 +312,10 @@ async function storeInbound(
   );
 }
 
-const stripTags = (html: string): string => html.replace(/<[^>]+>/g, ' ');
+/* [^<>]* rather than [^>]+: with no closing '>', the latter rescans to the
+ * end of the string from every '<', which a hostile HTML-only mail can
+ * turn into minutes of CPU. This one is linear. */
+const stripTags = (html: string): string => html.replace(/<[^<>]*>/g, ' ');
 
 /* ── snippet ─────────────────────────────────────────────────────────
  * The list row shows what the person typed, not the history their client
@@ -290,7 +335,7 @@ const htmlToLines = (html: string): string =>
     .replace(/<\/(?:p|div|tr|li|h[1-6]|blockquote)>/gi, '\n')
     .replace(/<blockquote[^>]*type="cite"[\s\S]*$/i, '')
     .replace(/<div[^>]*class="(?:gmail_quote|yahoo_quoted|moz-cite-prefix)"[\s\S]*$/i, '')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/<[^<>]*>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
@@ -311,7 +356,9 @@ function stripHistory(body: string): string {
 }
 
 function snippetOf(text: string | null, html: string | null): string {
-  const source = text ?? (html ? htmlToLines(html) : '');
+  // The snippet needs the start of the mail only; a capped prefix keeps
+  // hostile markup from costing CPU in the regexes below.
+  const source = text ?? (html ? htmlToLines(html.slice(0, 64_000)) : '');
   return stripHistory(source).replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 

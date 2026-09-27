@@ -180,7 +180,10 @@ function DocsPage(): ReactElement {
             the same idempotency key. <Mono>409</Mono> means the idempotency key was reused with a
             different payload (<Mono>invalid_idempotent_request</Mono>), or that an earlier request
             with the same key is still sending (<Mono>concurrent_idempotent_requests</Mono>) - retry
-            in a few seconds.
+            in a few seconds. A <Mono>409</Mono> with <Mono>outcome_unknown</Mono> means an earlier
+            attempt stopped before Postey recorded Cloudflare's answer, so it may have been sent: it
+            is never re-sent under that key. Check <Mono>GET /api/emails/:id</Mono>, and use a new
+            key if it still needs to go out.
           </P>
           <H3>Limits</H3>
           <FieldTable

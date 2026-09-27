@@ -47,8 +47,16 @@ async function request<T>(path: string, init?: RequestInit, whole = false): Prom
   ) {
     window.location.assign(loginUrl());
   }
-  const body = (await res.json().catch(() => null)) as { data?: T; error?: unknown } | null;
-  if (!res.ok) throw new ApiError(res.status, errorText(body?.error, res.status));
+  const body = (await res.json().catch(() => null)) as {
+    data?: T;
+    error?: unknown;
+    request_id?: string;
+  } | null;
+  if (!res.ok) {
+    // Server errors carry a request id that finds the failure in Workers Logs.
+    const ref = body?.request_id ? ` (request ${body.request_id})` : '';
+    throw new ApiError(res.status, errorText(body?.error, res.status) + ref);
+  }
   return (whole ? body : (body?.data ?? body)) as T;
 }
 

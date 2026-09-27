@@ -143,6 +143,18 @@ const inFlight = (id: string) => ({
   code: 'concurrent_idempotent_requests',
 });
 
+/** Body for a retry of a send the nightly sweep marked E_STUCK: its first
+ *  request stopped before Cloudflare's answer was recorded, so it may
+ *  already have gone out. Re-sending it could deliver it twice. */
+const stuck = (id: string) => ({
+  id,
+  error:
+    "This email's first attempt stopped before its outcome was recorded, so it may already have been sent. It won't be sent again under this Idempotency-Key; check GET /emails/" +
+    id +
+    ' and use a new key if it needs to go out.',
+  code: 'outcome_unknown',
+});
+
 async function handleSend(c: AppCtx): Promise<Response> {
   const key = c.get('apiKey');
   const parsed = sendEmailSchema.safeParse(await c.req.json().catch(() => null));
@@ -254,10 +266,15 @@ async function handleSend(c: AppCtx): Promise<Response> {
   let existingId: string | null = null;
   if (idem) {
     const existing = await c.env.DB.prepare(
-      'SELECT id, status, request_hash FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
+      'SELECT id, status, error_code, request_hash FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
     )
       .bind(key.id, idem)
-      .first<{ id: string; status: string; request_hash: string | null }>();
+      .first<{
+        id: string;
+        status: string;
+        error_code: string | null;
+        request_hash: string | null;
+      }>();
     if (existing?.request_hash && existing.request_hash !== requestHash) {
       return c.json(
         {
@@ -269,6 +286,7 @@ async function handleSend(c: AppCtx): Promise<Response> {
       );
     }
     if (existing?.status === 'sending') return c.json(inFlight(existing.id), 409);
+    if (existing?.error_code === 'E_STUCK') return c.json(stuck(existing.id), 409);
     if (existing && existing.status !== 'failed') return c.json({ id: existing.id });
     if (existing) {
       existingId = existing.id;
@@ -926,10 +944,15 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
   let retry = false;
   if (idem) {
     const existing = await c.env.DB.prepare(
-      'SELECT id, status, request_hash FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
+      'SELECT id, status, error_code, request_hash FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
     )
       .bind(key.id, idem)
-      .first<{ id: string; status: string; request_hash: string | null }>();
+      .first<{
+        id: string;
+        status: string;
+        error_code: string | null;
+        request_hash: string | null;
+      }>();
     if (existing?.request_hash && existing.request_hash !== requestHash) {
       return c.json(
         {
@@ -940,6 +963,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
       );
     }
     if (existing?.status === 'sending') return c.json(inFlight(existing.id), 409);
+    if (existing?.error_code === 'E_STUCK') return c.json(stuck(existing.id), 409);
     if (existing && existing.status !== 'failed') return c.json({ data: { id: existing.id } });
     if (existing) {
       const claim = await c.env.DB.prepare(
@@ -1182,8 +1206,12 @@ app.on(['GET', 'DELETE'], ['/api/mcp', '/mcp'], (c) =>
 
 app.notFound((c) => c.json({ error: 'Not found' }, 404));
 app.onError((err, c) => {
-  console.error('send worker error:', err);
-  return c.json({ error: 'Internal server error' }, 500);
+  /* The request id (Cloudflare's ray id) is in the response and in the
+   * log line, so a failure someone reports can be found in Workers Logs. */
+  const requestId = c.req.header('cf-ray') ?? crypto.randomUUID();
+  console.error(`[${requestId}] send worker error on ${c.req.method} ${c.req.path}:`, err);
+  c.header('X-Request-Id', requestId);
+  return c.json({ error: 'Internal server error', request_id: requestId }, 500);
 });
 
 export default {

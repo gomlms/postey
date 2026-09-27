@@ -360,7 +360,8 @@ curl https://<instance>-send.<subdomain>.workers.dev/emails \
 **Responses** are Cloudflare's real answer: `200` accepted · `422` validation or
 suppression · `429` with `Retry-After` for Cloudflare's daily or rate limit ·
 `502` upstream failure (safe to retry with the same key) · `409` an idempotency key
-reused with a different payload, or still in use by a request that hasn't finished.
+reused with a different payload, still in use by a request that hasn't finished, or
+(`outcome_unknown`) tied to an attempt that stopped before its outcome was recorded.
 Error bodies follow Resend's `{ statusCode, name, message }` shape (the text is also
 in `error`).
 
