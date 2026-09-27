@@ -85,7 +85,12 @@ const TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        limit: { type: 'number', description: 'Max results (default 20, max 50)' },
+        limit: { type: 'number', description: 'Max results (default 20, max 100)' },
+        after: {
+          type: 'string',
+          description:
+            'Page to older items: the id of the last item from the previous page (has_more says if there are any)',
+        },
         status: {
           type: 'string',
           enum: [
@@ -106,7 +111,7 @@ const TOOLS: ToolDef[] = [
     },
     request: (a) => ({
       method: 'GET',
-      path: `/api/emails?limit=${Number(a.limit) || 20}${a.status ? `&status=${a.status}` : ''}`,
+      path: `/api/emails?limit=${Number(a.limit) || 20}${a.status ? `&status=${encodeURIComponent(String(a.status))}` : ''}${a.after ? `&after=${encodeURIComponent(String(a.after))}` : ''}`,
     }),
   },
   {
@@ -144,13 +149,18 @@ const TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        limit: { type: 'number', description: 'Max results (default 20, max 50)' },
+        limit: { type: 'number', description: 'Max results (default 20, max 100)' },
+        after: {
+          type: 'string',
+          description:
+            'Page to older items: the id of the last item from the previous page (has_more says if there are any)',
+        },
         unread: { type: 'boolean', description: 'Only mail not yet read' },
       },
     },
     request: (a) => ({
       method: 'GET',
-      path: `/api/replies?limit=${Number(a.limit) || 20}${a.unread ? '&unread=true' : ''}`,
+      path: `/api/replies?limit=${Number(a.limit) || 20}${a.unread ? '&unread=true' : ''}${a.after ? `&after=${encodeURIComponent(String(a.after))}` : ''}`,
     }),
   },
   {

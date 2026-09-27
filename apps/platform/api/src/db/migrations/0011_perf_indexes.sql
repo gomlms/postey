@@ -6,9 +6,10 @@
 -- the index alone instead of every row in the window.
 CREATE INDEX IF NOT EXISTS idx_messages_created_status ON messages(created_at, status);
 --> statement-breakpoint
--- Turning receiving off / deleting a domain purges its inbox by domain, and
--- the confirmation counts it first.
-CREATE INDEX IF NOT EXISTS idx_inbox_messages_domain ON inbox_messages(domain_id);
+-- Turning receiving off / deleting a domain purges its inbox by domain (and
+-- the confirmation counts it first); a domain-scoped key pages its replies
+-- newest first by (created_at, id).
+CREATE INDEX IF NOT EXISTS idx_inbox_messages_domain ON inbox_messages(domain_id, created_at DESC, id DESC);
 --> statement-breakpoint
 -- A webhook's delivery drawer (newest 50) and deleting a webhook.
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_hook ON webhook_deliveries(webhook_id, last_attempt_at DESC);

@@ -20,6 +20,7 @@ import {
   Button,
   ConfirmDialog,
   Dropdown,
+  Empty,
   ErrorNote,
   Field,
   Input,
@@ -246,8 +247,10 @@ function InboxPage(): ReactElement {
     const rows = (pages.data?.pages ?? [])
       .flatMap((pg) => pg.data)
       .filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
-    return { data: pages.data ? rows : undefined, isLoading: pages.isLoading };
-  }, [pages.data, pages.isLoading]);
+    // isPending, not isLoading: a retry paused while the tab is in the
+    // background isn't "loading", and must not read as an empty inbox.
+    return { data: pages.data ? rows : undefined, isLoading: pages.isPending };
+  }, [pages.data, pages.isPending]);
   /* The conversation the Inbox opened by itself (below) is only peeked at:
    * it stays unread until the reader picks it. */
   const [autoOpened, setAutoOpened] = useState<string | null>(null);
@@ -430,6 +433,13 @@ function InboxPage(): ReactElement {
             </>
           ) : messages.isLoading ? (
             <ListSkeleton />
+          ) : pages.isError ? (
+            // A failed load must not read as an empty inbox.
+            <div className="p-3">
+              <Empty error={pages.error} onRetry={() => void pages.refetch()}>
+                {null}
+              </Empty>
+            </div>
           ) : messages.data?.length ? (
             <div className="px-4 py-8 text-center text-xs leading-relaxed text-ink-soft">
               {filter === 'unread' ? 'No unread mail.' : 'Nothing is waiting on you.'}
@@ -1042,6 +1052,17 @@ function FoldedMessage({ m, onOpen }: { m: ConvMessage; onOpen: () => void }): R
   );
 }
 
+type DraftFile = { filename: string; content: string; content_type: string; size: number };
+
+/* Unsent replies, per thread, for this browser session: switching threads
+ * or pages keeps a half-written reply instead of silently dropping it. */
+const replyDrafts = new Map<string, { text: string; files: DraftFile[] }>();
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', (e) => {
+    if ([...replyDrafts.values()].some((d) => d.text.trim() || d.files.length)) e.preventDefault();
+  });
+}
+
 const toolbarBtn =
   'inline-flex rounded-lg p-2 text-ink-soft transition hover:bg-paper-deep hover:text-ink';
 
@@ -1094,11 +1115,16 @@ function ConversationView({
       return next;
     });
 
-  const [replying, setReplying] = useState(false);
-  const [replyText, setReplyText] = useState('');
-  const [files, setFiles] = useState<
-    { filename: string; content: string; content_type: string; size: number }[]
-  >([]);
+  // Keyed by the thread's first message, whichever row opened it.
+  const draftKey = d.messages[0]?.id ?? d.seed;
+  const [saved] = useState(() => replyDrafts.get(draftKey));
+  const [replying, setReplying] = useState(Boolean(saved));
+  const [replyText, setReplyText] = useState(saved?.text ?? '');
+  const [files, setFiles] = useState<DraftFile[]>(saved?.files ?? []);
+  useEffect(() => {
+    if (replyText.trim() || files.length) replyDrafts.set(draftKey, { text: replyText, files });
+    else replyDrafts.delete(draftKey);
+  }, [draftKey, replyText, files]);
   const [fileError, setFileError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const replyBox = useRef<HTMLDivElement>(null);

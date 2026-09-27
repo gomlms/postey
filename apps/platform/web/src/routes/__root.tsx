@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement } from 'react';
-import { createRootRoute, Link, Outlet, useRouterState, Navigate } from '@tanstack/react-router';
+import { createRootRoute, Link, Outlet, useRouterState } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
   Gauge,
@@ -16,7 +16,7 @@ import {
   Webhook,
   type LucideIcon,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, ApiError, loginUrl } from '@/lib/api';
 import { Skeleton, useEscapeLayer } from '@/lib/ui';
 import { AccountMenu } from '@/lib/account-menu';
 import { useInboxLive } from '@/lib/live';
@@ -201,6 +201,12 @@ function RootLayout(): ReactElement {
     queryFn: () => api.get<{ email: string }>('/api/me'),
     retry: false,
   });
+  // Only a missing or expired session means signing in again; any other
+  // failure (a 500, the network) keeps you here with a way to retry.
+  const needsSignIn = me.error instanceof ApiError && me.error.status === 401;
+  useEffect(() => {
+    if (needsSignIn) window.location.assign(loginUrl());
+  }, [needsSignIn]);
   // Feeds the count badges: cheap scalar counts over small tables, not the
   // overview payload (which scans messages). Invalidated by the pages that
   // mutate the counted objects.
@@ -236,7 +242,24 @@ function RootLayout(): ReactElement {
       </div>
     );
   }
-  if (me.isError) return <Navigate to="/login" />;
+  if (needsSignIn) return <></>;
+  if (me.isError) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 px-4 text-center">
+        <p className="text-sm font-semibold text-ink">Couldn't reach this Postey instance.</p>
+        <p className="max-w-sm text-[13px] text-ink-soft">
+          {me.error instanceof Error ? me.error.message : 'Unknown error'}
+        </p>
+        <button
+          type="button"
+          onClick={() => void me.refetch()}
+          className="rounded-[10px] bg-accent px-4 py-2 text-[13px] font-medium text-white transition hover:bg-accent-deep"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
 
   const navLink = (active: boolean): string =>
     `relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition ${

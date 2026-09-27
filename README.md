@@ -360,10 +360,13 @@ curl https://<instance>-send.<subdomain>.workers.dev/emails \
 **Responses** are Cloudflare's real answer: `200` accepted · `422` validation or
 suppression · `429` with `Retry-After` for Cloudflare's daily or rate limit ·
 `502` upstream failure (safe to retry with the same key) · `409` an idempotency key
-reused with a different payload.
+reused with a different payload, or still in use by a request that hasn't finished.
+Error bodies follow Resend's `{ statusCode, name, message }` shape (the text is also
+in `error`).
 
 **Limits:** 50 recipients per email · 4 MiB of attachments per email · 25 MB per
-received message (Email Routing) · 50 results per list page.
+received message (Email Routing) · up to 100 results per list page, paged with
+`?after=<last id>` (lists answer `{ object: "list", has_more, data }`).
 
 **Webhook events:** `email.sent`, `email.delivered`, `email.bounced`,
 `email.complained`, `email.rejected`, `email.failed`, `email.suppressed`,

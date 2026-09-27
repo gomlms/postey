@@ -1,6 +1,7 @@
 import { useState, type ReactElement, type FormEvent } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
+import { safeNext } from '@/lib/api';
 import { ErrorNote, Field, Input } from '@/lib/ui';
 
 export const Route = createFileRoute('/login')({
@@ -33,11 +34,15 @@ function LoginPage(): ReactElement {
       const res = await fetch(claiming ? '/api/auth/claim' : '/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(claiming ? { email, password, code: code || undefined } : { email, password }),
+        body: JSON.stringify(
+          claiming ? { email, password, code: code || undefined } : { email, password }
+        ),
       });
       const body = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(body.error ?? 'Request failed');
-      window.location.href = '/domains';
+      // Back to the page that sent you here, when it's a dashboard path.
+      window.location.href =
+        safeNext(new URLSearchParams(window.location.search).get('next')) ?? '/domains';
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
     } finally {
@@ -79,18 +84,22 @@ function LoginPage(): ReactElement {
           )}
           {claiming && claimStatus.data?.needsCode && (
             <Field label="Claim code">
-              <Input value={code} onChange={e => setCode(e.target.value)} placeholder="from the deploy wizard" />
+              <Input
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                placeholder="from the deploy wizard"
+              />
             </Field>
           )}
           <Field label="Email">
-            <Input type="email" required value={email} onChange={e => setEmail(e.target.value)} />
+            <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
           </Field>
           <Field label="Password">
             <Input
               type="password"
               required
               value={password}
-              onChange={e => setPassword(e.target.value)}
+              onChange={(e) => setPassword(e.target.value)}
               placeholder={claiming ? 'at least 10 characters' : undefined}
             />
           </Field>

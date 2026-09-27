@@ -41,6 +41,60 @@ type AppCtx = Context<{ Bindings: Bindings; Variables: Variables }>;
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
+/* ── error shape (Resend-compatible) ─────────────────────────────────
+ * Resend's SDKs read `name` and `message` from an error body. Every error
+ * here is built as { error, code? }; this adds { statusCode, name, message }
+ * in one place, keeping `error` (and `code`) so existing callers and the
+ * MCP tools, which read `error`, work unchanged. JSON-RPC errors from /mcp
+ * carry `error` as an object and are left alone. */
+const errorName = (status: number, code: unknown, message: string): string => {
+  if (typeof code === 'string' && /^[a-z][a-z_]+$/.test(code)) return code;
+  if (code === 'E_DAILY_LIMIT_EXCEEDED') return 'daily_quota_exceeded';
+  if (typeof code === 'string' && code.startsWith('E_SENDER')) return 'invalid_from_address';
+  switch (status) {
+    case 400:
+    case 422:
+      return 'validation_error';
+    case 401:
+      return /missing/i.test(message) ? 'missing_api_key' : 'invalid_api_key';
+    case 403:
+      return /api key/i.test(message) ? 'restricted_api_key' : 'invalid_from_address';
+    case 404:
+      return 'not_found';
+    case 405:
+      return 'method_not_allowed';
+    case 409:
+      return 'conflict';
+    case 429:
+      return 'rate_limit_exceeded';
+    case 500:
+      return 'internal_server_error';
+    default:
+      return 'application_error';
+  }
+};
+app.use('*', async (c, next) => {
+  await next();
+  const res = c.res;
+  if (res.status < 400 || !res.headers.get('content-type')?.includes('application/json')) return;
+  const body = (await res
+    .clone()
+    .json()
+    .catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body.error !== 'string' || 'name' in body) return;
+  const headers = new Headers(res.headers);
+  headers.delete('content-length');
+  c.res = new Response(
+    JSON.stringify({
+      statusCode: res.status,
+      name: errorName(res.status, body.code, body.error),
+      message: body.error,
+      ...body,
+    }),
+    { status: res.status, headers }
+  );
+});
+
 app.get('/', (c) => c.json({ name: 'postey-send', status: 'ok' }));
 app.get('/health', (c) => c.json({ status: 'ok', timestamp: new Date().toISOString() }));
 
@@ -440,29 +494,75 @@ async function getEmail(c: AppCtx): Promise<Response> {
   });
 }
 
+/* ── list pagination (Resend-compatible) ──────────────────────────────
+ * Newest first. `after=<id>` pages to older items than that one, `before=<id>`
+ * to newer ones; the response says whether more exist. Keyset on
+ * (created_at, id), so items sent in the same millisecond never repeat or
+ * vanish at a page boundary. */
+async function listPage(
+  c: AppCtx,
+  opts: {
+    table: 'messages' | 'inbox_messages';
+    cols: string;
+    where: string[];
+    binds: unknown[];
+  }
+): Promise<Response> {
+  const limit = pageLimit(c.req.query('limit'), 20, 100);
+  const after = c.req.query('after');
+  const before = c.req.query('before');
+  if (after && before) {
+    return c.json({ error: 'Pass either after or before, not both' }, 422);
+  }
+  const where = [...opts.where];
+  const binds = [...opts.binds];
+  const cursorId = after ?? before;
+  if (cursorId) {
+    // The cursor must be an item this key can list, under the same filters.
+    const cursor = await c.env.DB.prepare(
+      `SELECT m.created_at FROM ${opts.table} m WHERE m.id = ?${where.length ? ` AND ${where.join(' AND ')}` : ''}`
+    )
+      .bind(cursorId, ...binds)
+      .first<{ created_at: number }>();
+    if (!cursor) return c.json({ error: `${after ? 'after' : 'before'}: no such item` }, 422);
+    const op = after ? '<' : '>';
+    where.push(`(m.created_at ${op} ? OR (m.created_at = ? AND m.id ${op} ?))`);
+    binds.push(cursor.created_at, cursor.created_at, cursorId);
+  }
+  const order = before ? 'ASC' : 'DESC';
+  const rows = (
+    await c.env.DB.prepare(
+      `SELECT ${opts.cols} FROM ${opts.table} m ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+       ORDER BY m.created_at ${order}, m.id ${order} LIMIT ?`
+    )
+      .bind(...binds, limit + 1)
+      .all<Record<string, unknown>>()
+  ).results;
+  const hasMore = rows.length > limit;
+  const page = rows.slice(0, limit);
+  if (before) page.reverse();
+  return c.json({ object: 'list', has_more: hasMore, data: page });
+}
+
 async function listEmails(c: AppCtx): Promise<Response> {
   const key = c.get('apiKey');
-  const limit = pageLimit(c.req.query('limit'), 20, 50);
   const status = c.req.query('status');
   const where: string[] = [];
   const binds: unknown[] = [];
   if (key.domain_id) {
-    where.push('domain_id = ?');
+    where.push('m.domain_id = ?');
     binds.push(key.domain_id);
   }
   if (status) {
-    where.push('status = ?');
+    where.push('m.status = ?');
     binds.push(status);
   }
-  binds.push(limit);
-  const rows = await c.env.DB.prepare(
-    `SELECT id, from_email, to_json, subject, status, error_code, created_at, completed_at
-     FROM messages ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-     ORDER BY created_at DESC LIMIT ?`
-  )
-    .bind(...binds)
-    .all();
-  return c.json({ data: rows.results });
+  return listPage(c, {
+    table: 'messages',
+    cols: 'm.id, m.from_email, m.to_json, m.subject, m.status, m.error_code, m.created_at, m.completed_at',
+    where,
+    binds,
+  });
 }
 
 app.get('/api/emails', listEmails);
@@ -474,7 +574,6 @@ app.get('/emails/:id', getEmail);
 
 async function listReplies(c: AppCtx): Promise<Response> {
   const key = c.get('apiKey');
-  const limit = pageLimit(c.req.query('limit'), 20, 50);
   const unreadOnly = c.req.query('unread') === 'true';
   const where: string[] = [];
   const binds: unknown[] = [];
@@ -483,16 +582,13 @@ async function listReplies(c: AppCtx): Promise<Response> {
     binds.push(key.domain_id);
   }
   if (unreadOnly) where.push('m.read_at IS NULL');
-  binds.push(limit);
-  const rows = await c.env.DB.prepare(
-    `SELECT m.id, m.from_email, m.from_name, m.to_email, m.subject, m.snippet,
-            m.reply_to_message_id, m.read_at, m.created_at
-     FROM inbox_messages m ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-     ORDER BY m.created_at DESC LIMIT ?`
-  )
-    .bind(...binds)
-    .all();
-  return c.json({ data: rows.results });
+  return listPage(c, {
+    table: 'inbox_messages',
+    cols: `m.id, m.from_email, m.from_name, m.to_email, m.subject, m.snippet,
+           m.reply_to_message_id, m.read_at, m.created_at`,
+    where,
+    binds,
+  });
 }
 
 async function getReply(c: AppCtx): Promise<Response> {

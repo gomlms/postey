@@ -5,10 +5,32 @@ import { Search } from 'lucide-react';
 import { api, fmtTime } from '@/lib/api';
 import { Badge, Dropdown, Empty, PageHeader, Table } from '@/lib/ui';
 
+/* Every filter lives in the URL, so opening an email and pressing Back
+ * returns to the same filtered log, and a filtered view can be shared. The
+ * default date range (30 days) stays out of the URL. */
+interface EmailsSearch {
+  status?: string;
+  q?: string;
+  date?: DateKey;
+  domain?: string;
+  template?: string;
+}
+const DATE_KEYS = ['today', '7d', '30d', 'all'] as const;
+type DateKey = (typeof DATE_KEYS)[number];
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+
 export const Route = createFileRoute('/emails/')({
   component: EmailsPage,
-  validateSearch: (s: Record<string, unknown>): { status?: string } =>
-    typeof s.status === 'string' ? { status: s.status } : {},
+  validateSearch: (s: Record<string, unknown>): EmailsSearch => {
+    const date = DATE_KEYS.find((k) => k === s.date && k !== '30d');
+    return {
+      ...(str(s.status) ? { status: str(s.status) } : {}),
+      ...(str(s.q) ? { q: str(s.q) } : {}),
+      ...(date ? { date } : {}),
+      ...(str(s.domain) ? { domain: str(s.domain) } : {}),
+      ...(str(s.template) ? { template: str(s.template) } : {}),
+    };
+  },
 });
 
 interface MessageRow {
@@ -29,8 +51,6 @@ interface MessagePage {
   nextBefore: number | null;
   nextBeforeId?: string | null;
 }
-
-type DateKey = 'today' | '7d' | '30d' | 'all';
 
 const DATE_OPTIONS: { value: DateKey; label: string }[] = [
   { value: 'today', label: 'Today' },
@@ -73,20 +93,37 @@ const fetchMessages = (params: URLSearchParams): Promise<MessagePage> =>
   api.page<MessagePage>(`/api/messages?${params}`);
 
 function EmailsPage(): ReactElement {
-  const { status: statusFromUrl } = Route.useSearch();
+  const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const status = statusFromUrl ?? '';
+  const status = search.status ?? '';
+  const dateKey: DateKey = search.date ?? '30d';
+  const domainId = search.domain ?? '';
+  const templateId = search.template ?? '';
+  const qDebounced = search.q ?? '';
+  const setSearch = (patch: Partial<EmailsSearch>): void =>
+    void navigate({
+      search: (prev) => {
+        const next: EmailsSearch = { ...prev, ...patch };
+        for (const k of Object.keys(next) as (keyof EmailsSearch)[]) {
+          if (!next[k] || (k === 'date' && next[k] === '30d')) delete next[k];
+        }
+        return next;
+      },
+      replace: true,
+    });
 
-  const [q, setQ] = useState('');
-  const [qDebounced, setQDebounced] = useState('');
-  const [dateKey, setDateKey] = useState<DateKey>('30d');
-  const [domainId, setDomainId] = useState('');
-  const [templateId, setTemplateId] = useState('');
-
+  // The box is local while typing; the URL gets the value once typing pauses.
+  const [q, setQ] = useState(qDebounced);
   useEffect(() => {
-    const t = window.setTimeout(() => setQDebounced(q.trim()), 350);
+    const t = window.setTimeout(() => {
+      if (q.trim() !== qDebounced) setSearch({ q: q.trim() });
+    }, 350);
     return () => window.clearTimeout(t);
   }, [q]);
+  // Back/forward changed the URL: show its search text.
+  useEffect(() => {
+    if (q.trim() !== qDebounced) setQ(qDebounced);
+  }, [qDebounced]);
 
   const after = useMemo(() => afterOf(dateKey), [dateKey]);
   const filterParams = useMemo(() => {
@@ -138,17 +175,12 @@ function EmailsPage(): ReactElement {
   const chipStatuses = STATUS_ORDER.filter((s) => (counts.data?.[s] ?? 0) > 0);
   const templateSlug = (id: string | null): string | null =>
     id ? (templates.data?.find((t) => t.id === id)?.slug ?? null) : null;
-  const setStatus = (s: string): void =>
-    void navigate({ search: s ? { status: s } : {}, replace: true });
+  const setStatus = (s: string): void => setSearch({ status: s });
 
   const filtersActive = Boolean(q || domainId || templateId || status || dateKey !== '30d');
   const resetFilters = (): void => {
     setQ('');
-    setQDebounced('');
-    setDateKey('30d');
-    setDomainId('');
-    setTemplateId('');
-    setStatus('');
+    void navigate({ search: {}, replace: true });
   };
 
   return (
@@ -166,11 +198,11 @@ function EmailsPage(): ReactElement {
             className="w-full rounded-[10px] border border-line bg-card py-2 pl-9 pr-3.5 text-sm text-ink outline-none transition placeholder:text-ink-soft/45 focus:border-accent focus:ring-2 focus:ring-accent/15"
           />
         </div>
-        <Dropdown value={dateKey} options={DATE_OPTIONS} onChange={setDateKey} />
+        <Dropdown value={dateKey} options={DATE_OPTIONS} onChange={(v) => setSearch({ date: v })} />
         <Dropdown
           label="Domain"
           value={domainId}
-          onChange={setDomainId}
+          onChange={(v) => setSearch({ domain: v })}
           options={[
             { value: '', label: 'All' },
             ...(domains.data ?? []).map((d) => ({ value: d.id, label: d.name })),
@@ -179,7 +211,7 @@ function EmailsPage(): ReactElement {
         <Dropdown
           label="Template"
           value={templateId}
-          onChange={setTemplateId}
+          onChange={(v) => setSearch({ template: v })}
           options={[
             { value: '', label: 'All' },
             ...(templates.data ?? []).map((t) => ({ value: t.id, label: t.slug })),

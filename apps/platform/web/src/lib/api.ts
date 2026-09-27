@@ -1,3 +1,17 @@
+/** Where to return after signing in: a same-origin dashboard path only
+ *  ("/emails?status=failed"), never "//evil.com" or an absolute URL. */
+export function safeNext(next: string | null | undefined): string | null {
+  if (!next || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\'))
+    return null;
+  return next.startsWith('/login') ? null : next;
+}
+
+/** /login, remembering the page to come back to. */
+export function loginUrl(): string {
+  const here = window.location.pathname + window.location.search;
+  return safeNext(here) ? `/login?next=${encodeURIComponent(here)}` : '/login';
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -31,7 +45,7 @@ async function request<T>(path: string, init?: RequestInit, whole = false): Prom
     !path.startsWith('/api/auth/') &&
     window.location.pathname !== '/login'
   ) {
-    window.location.assign('/login');
+    window.location.assign(loginUrl());
   }
   const body = (await res.json().catch(() => null)) as { data?: T; error?: unknown } | null;
   if (!res.ok) throw new ApiError(res.status, errorText(body?.error, res.status));

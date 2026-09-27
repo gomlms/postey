@@ -8,6 +8,13 @@ ships separately and is not listed here.
 
 ### Fixed
 
+- The Destroy dialog covers the whole page. It used to be clipped inside the sidebar; it now also keeps keyboard focus inside and closes with Escape.
+- The Inbox shows an error with a Try again button when the list can't load, instead of saying there's no mail.
+- A page that fails shows an error in place of that page, and the sidebar keeps working. If the dashboard was updated while a tab was open and a page's file is gone, the tab reloads once to pick up the new version. Unknown paths show a not-found page.
+- A half-written reply is kept when you open another conversation or another page, and closing the tab with an unsent reply asks first.
+- The email log's search, date range, domain and template filters are in the URL, so going back from an email returns to the same filtered view, and a filtered view can be shared.
+- Signing in after a session expires returns you to the page you were on. A server or network error no longer signs you out; it shows the error with a way to retry.
+
 - Sign-in throttling can no longer be bypassed by sending many guesses at once: each attempt is counted before the password is checked. Limits now apply per IP and per email from each IP, so someone who knows your email can no longer lock you out of your own dashboard from elsewhere.
 - The dashboard sends security headers: a Content-Security-Policy (scripts only from the dashboard itself, forms can't post elsewhere, nothing can embed the dashboard in a frame), plus X-Frame-Options, X-Content-Type-Options and Referrer-Policy on pages and API responses. Instances pick up the page headers with the next update applied from postey.app.
 - Received emails can't load remote images before you choose Show images through CSS tricks (image-set and escaped url() forms), and image-map links in an email open in a new tab instead of replacing the dashboard.
@@ -18,6 +25,9 @@ ships separately and is not listed here.
 - A reply whose body couldn't be stored is marked failed, so retrying it sends it. Before, it stayed in "sending" and retries reported success. Failure-status writes are also retried once, so a database error there can't leave a send stuck.
 
 ### Changed
+
+- API errors use Resend's shape, so Resend SDKs read them: `{ statusCode, name, message }`, with `name` such as `validation_error`, `missing_api_key`, `invalid_api_key` or `rate_limit_exceeded`. The text stays in `error` and Cloudflare's code in `code`, so existing clients keep working.
+- `GET /api/emails` and `GET /api/replies` page through everything: they answer `{ object: "list", has_more, data }`, take `?limit` up to 100, and page back with `?after=<last id>` (or forward with `?before=`). Before, only the newest 50 were reachable. The MCP `list_emails` and `list_replies` tools take `after` too.
 
 - The email log's status counts and the Overview's 7-day breakdown, both refreshed every 30 seconds, are answered from a new index instead of reading every email in the date range. Opening a webhook's delivery history and deleting a webhook no longer scan the whole delivery log. The update applies the indexes automatically.
 - Opening a long conversation (in the Inbox, the API or over MCP) reads at most 50 message bodies instead of up to 100, and shows the newest 50 messages across both directions without gaps.

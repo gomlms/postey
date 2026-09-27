@@ -201,10 +201,25 @@ function DocsPage(): ReactElement {
           />
           <H3>Reading sends</H3>
           <P>
-            <Mono>GET /api/emails</Mono> lists recent sends; <Mono>GET /api/emails/:id</Mono>{' '}
+            <Mono>GET /api/emails</Mono> lists sends newest first; <Mono>GET /api/emails/:id</Mono>{' '}
             returns one message with per-recipient status, lifecycle timestamps, and errors.
             Delivery states upgrade asynchronously (sent → delivered / bounced / complained) as
             Cloudflare's events arrive.
+          </P>
+          <P>
+            Lists answer <Mono>{'{ object: "list", has_more, data }'}</Mono>, like Resend.{' '}
+            <Mono>?limit</Mono> takes up to 100 (default 20). To page back, pass{' '}
+            <Mono>?after=</Mono> the last id you received; <Mono>?before=</Mono> an id pages the
+            other way, to newer items.
+          </P>
+          <H3>Errors</H3>
+          <P>
+            Error bodies follow Resend's shape, so its SDKs read them as they do Resend's:{' '}
+            <Mono>{'{ statusCode, name, message }'}</Mono>, where <Mono>name</Mono> is a stable
+            identifier such as <Mono>validation_error</Mono>, <Mono>missing_api_key</Mono>,{' '}
+            <Mono>invalid_api_key</Mono>, <Mono>rate_limit_exceeded</Mono> or{' '}
+            <Mono>daily_quota_exceeded</Mono>. The same text is also in <Mono>error</Mono>, and
+            Cloudflare's own code, when there is one, in <Mono>code</Mono>.
           </P>
 
           <H2 id="replies">Replies API</H2>
@@ -213,7 +228,7 @@ function DocsPage(): ReactElement {
             rows={[
               [
                 'GET /api/replies',
-                'Recent inbound mail, newest first. ?unread=true filters; ?limit up to 50.',
+                'Inbound mail, newest first. ?unread=true filters; ?limit up to 100; page back with ?after=<last id> (see has_more).',
               ],
               [
                 'GET /api/replies/:id',

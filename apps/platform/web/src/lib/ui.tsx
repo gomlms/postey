@@ -49,7 +49,7 @@ const FOCUSABLE =
 /** Keeps Tab inside `ref` while mounted, focuses into it on open (unless
  *  something inside already took focus, e.g. autoFocus), and hands focus
  *  back to whatever had it on close. */
-function useFocusTrap(ref: RefObject<HTMLElement | null>): void {
+export function useFocusTrap(ref: RefObject<HTMLElement | null>): void {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -90,7 +90,7 @@ function useFocusTrap(ref: RefObject<HTMLElement | null>): void {
 /** A floating layer rendered into <body>: out of any table row's opacity or
  *  stacking context, with Escape, backdrop click and a focus trap. With
  *  `dismissible: false` only an explicit button closes it. */
-function Layer({
+export function Layer({
   onClose,
   dismissible = true,
   backdrop,

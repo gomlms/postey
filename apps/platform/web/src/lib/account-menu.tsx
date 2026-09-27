@@ -14,7 +14,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import { api } from './api';
-import { useEscapeLayer } from './ui';
+import { Layer, useEscapeLayer, useFocusTrap } from './ui';
 import {
   changelogUrl,
   destroyUrl,
@@ -292,7 +292,8 @@ function CheckItem({
  */
 function DestroyDialog({ onClose }: { onClose: () => void }): ReactElement {
   const config = useInstanceConfig();
-  useEscapeLayer(true, onClose);
+  const ref = useRef<HTMLDivElement>(null);
+  useFocusTrap(ref);
 
   const removed: { label: string; detail: string }[] = [
     { label: 'Three Workers', detail: 'send, dashboard, inbound' },
@@ -302,13 +303,14 @@ function DestroyDialog({ onClose }: { onClose: () => void }): ReactElement {
   ];
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1916]/40 p-4 backdrop-blur-[1.5px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    // Portaled into <body>: rendered in place, the sidebar's transform made
+    // it the containing block and clipped the overlay to the sidebar.
+    <Layer
+      onClose={onClose}
+      backdrop="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1916]/40 p-4 backdrop-blur-[1.5px]"
     >
       <div
+        ref={ref}
         role="alertdialog"
         aria-modal="true"
         aria-label="Destroy this instance"
@@ -381,6 +383,6 @@ function DestroyDialog({ onClose }: { onClose: () => void }): ReactElement {
           </a>
         </div>
       </div>
-    </div>
+    </Layer>
   );
 }
