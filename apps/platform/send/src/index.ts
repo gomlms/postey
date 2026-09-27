@@ -75,6 +75,19 @@ app.use('*', async (c, next) => {
 
 /* ── send ────────────────────────────────────────────────────────── */
 
+/** Body for a retry that arrives while an earlier request with the same
+ *  Idempotency-Key is still sending. Its outcome isn't known yet, so this
+ *  neither replays a success nor sends a second copy (Resend answers the
+ *  same way). */
+const inFlight = (id: string) => ({
+  id,
+  error:
+    'A request with this Idempotency-Key is still being sent. Retry in a few seconds; if this persists, check GET /emails/' +
+    id +
+    ' before sending again with a new key.',
+  code: 'concurrent_idempotent_requests',
+});
+
 async function handleSend(c: AppCtx): Promise<Response> {
   const key = c.get('apiKey');
   const parsed = sendEmailSchema.safeParse(await c.req.json().catch(() => null));
@@ -121,7 +134,7 @@ async function handleSend(c: AppCtx): Promise<Response> {
     if (!tpl) return c.json({ error: `Template ${input.template_id} not found` }, 422);
     const vars = input.variables ?? {};
     subject = subject ?? renderTemplate(tpl.subject, vars);
-    html = html ?? (tpl.html ? renderTemplate(tpl.html, vars) : undefined);
+    html = html ?? (tpl.html ? renderTemplate(tpl.html, vars, { html: true }) : undefined);
     text = text ?? (tpl.text ? renderTemplate(tpl.text, vars) : undefined);
   }
   if (!subject) return c.json({ error: 'subject is required' }, 422);
@@ -196,6 +209,7 @@ async function handleSend(c: AppCtx): Promise<Response> {
         409
       );
     }
+    if (existing?.status === 'sending') return c.json(inFlight(existing.id), 409);
     if (existing && existing.status !== 'failed') return c.json({ id: existing.id });
     if (existing) {
       existingId = existing.id;
@@ -235,7 +249,8 @@ async function handleSend(c: AppCtx): Promise<Response> {
     )
       .bind(status, id)
       .run();
-    if (!claim.meta.changes) return c.json({ id });
+    // Lost the claim: a concurrent retry is sending it now.
+    if (!claim.meta.changes) return c.json(inFlight(id), 409);
     // Recipients are rebuilt: someone suppressed since the first attempt
     // must not sit in 'queued' forever.
     await c.env.DB.batch([
@@ -291,11 +306,15 @@ async function handleSend(c: AppCtx): Promise<Response> {
       // Idempotency race: two identical requests inserted concurrently.
       if (idem && err instanceof Error && /UNIQUE/i.test(err.message)) {
         const existing = await c.env.DB.prepare(
-          'SELECT id FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
+          'SELECT id, status FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
         )
           .bind(key.id, idem)
-          .first<{ id: string }>();
-        if (existing) return c.json({ id: existing.id });
+          .first<{ id: string; status: string }>();
+        // Only a finished send replays as success.
+        if (existing && existing.status !== 'sending' && existing.status !== 'failed') {
+          return c.json({ id: existing.id });
+        }
+        if (existing) return c.json(inFlight(existing.id), 409);
       }
       throw err;
     }
@@ -805,6 +824,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
         409
       );
     }
+    if (existing?.status === 'sending') return c.json(inFlight(existing.id), 409);
     if (existing && existing.status !== 'failed') return c.json({ data: { id: existing.id } });
     if (existing) {
       const claim = await c.env.DB.prepare(
@@ -812,7 +832,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
       )
         .bind(existing.id)
         .run();
-      if (!claim.meta.changes) return c.json({ data: { id: existing.id } });
+      if (!claim.meta.changes) return c.json(inFlight(existing.id), 409);
       await c.env.DB.prepare(
         "UPDATE message_recipients SET status = 'queued', error = NULL, updated_at = ? WHERE message_id = ?"
       )
@@ -862,19 +882,35 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
         ).bind(newId('evt'), id, JSON.stringify({ reply_to: inbound.id }), now),
       ]);
     } catch (err) {
-      // Two identical retries raced; the other one owns the send.
+      // Two identical requests raced; the other one owns the send.
       if (idem && err instanceof Error && /UNIQUE/i.test(err.message)) {
         const other = await c.env.DB.prepare(
-          'SELECT id FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
+          'SELECT id, status FROM messages WHERE api_key_id = ? AND idempotency_key = ?'
         )
           .bind(key.id, idem)
-          .first<{ id: string }>();
-        if (other) return c.json({ data: { id: other.id } });
+          .first<{ id: string; status: string }>();
+        // Only a finished send replays as success.
+        if (other && other.status !== 'sending' && other.status !== 'failed') {
+          return c.json({ data: { id: other.id } });
+        }
+        if (other) return c.json(inFlight(other.id), 409);
       }
       throw err;
     }
   }
-  await c.env.BODIES.put(bodyKey, JSON.stringify({ html, text }));
+  /* Same rule as POST /emails: if storage fails the row is marked failed,
+   * so the caller's retry re-attempts it instead of finding it stuck. */
+  try {
+    await c.env.BODIES.put(bodyKey, JSON.stringify({ html, text }));
+  } catch (err) {
+    console.error(`reply ${id}: storing the body failed`, err);
+    await c.env.DB.prepare(
+      "UPDATE messages SET status = 'failed', error_code = 'E_STORAGE', error_message = 'Could not store the message body - retry', completed_at = ? WHERE id = ?"
+    )
+      .bind(Date.now(), id)
+      .run();
+    return c.json({ error: 'Could not store the message body - retry', code: 'E_STORAGE' }, 502);
+  }
 
   /* The same delivery path as POST /emails: webhooks, quota handling, and
    * the rule that an accepted send is never reported as failed. */

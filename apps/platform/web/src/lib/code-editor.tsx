@@ -11,7 +11,14 @@ import { javascript } from '@codemirror/lang-javascript';
 import { python } from '@codemirror/lang-python';
 import { HighlightStyle, StreamLanguage, syntaxHighlighting } from '@codemirror/language';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
-import { Decoration, EditorView, MatchDecorator, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import {
+  Decoration,
+  EditorView,
+  MatchDecorator,
+  ViewPlugin,
+  type DecorationSet,
+  type ViewUpdate,
+} from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 
 export type CodeLang = 'html' | 'shell' | 'javascript' | 'python' | 'text';
@@ -50,7 +57,7 @@ const linenHighlight = syntaxHighlighting(
 
 /** {{variables}} pop in coral regardless of language. */
 const tplVarMatcher = new MatchDecorator({
-  regexp: /\{\{[^{}\n]*\}\}/g,
+  regexp: /\{\{\{?[^{}\n]*\}?\}\}/g,
   decoration: Decoration.mark({ class: 'cm-tplvar' }),
 });
 const templateVars = ViewPlugin.fromClass(
@@ -63,7 +70,7 @@ const templateVars = ViewPlugin.fromClass(
       this.decorations = tplVarMatcher.updateDeco(update, this.decorations);
     }
   },
-  { decorations: v => v.decorations }
+  { decorations: (v) => v.decorations }
 );
 
 const langOf = (lang: CodeLang) => {
@@ -103,7 +110,13 @@ export default function CodeEditor({
       onChange={onChange}
       readOnly={readOnly}
       theme="none"
-      extensions={[...langOf(lang), linenTheme, linenHighlight, templateVars, EditorView.lineWrapping]}
+      extensions={[
+        ...langOf(lang),
+        linenTheme,
+        linenHighlight,
+        templateVars,
+        EditorView.lineWrapping,
+      ]}
       height={height}
       basicSetup={{
         foldGutter: false,

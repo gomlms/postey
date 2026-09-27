@@ -161,7 +161,7 @@ function DocsPage(): ReactElement {
               ],
               [
                 'template_id',
-                'Send a stored template by id or slug; variables fills its {{placeholders}}.',
+                'Send a stored template by id or slug; variables fills its {{placeholders}}. In the HTML part values are HTML-escaped; use {{{placeholder}}} to insert trusted HTML as-is.',
               ],
               [
                 'idempotency_key',
@@ -178,7 +178,9 @@ function DocsPage(): ReactElement {
             refusing a multi-recipient send because one address is on its suppression list, in which
             case no one received it; <Mono>502</Mono> is an upstream failure, safe to retry under
             the same idempotency key. <Mono>409</Mono> means the idempotency key was reused with a
-            different payload.
+            different payload (<Mono>invalid_idempotent_request</Mono>), or that an earlier request
+            with the same key is still sending (<Mono>concurrent_idempotent_requests</Mono>) - retry
+            in a few seconds.
           </P>
           <H3>Limits</H3>
           <FieldTable

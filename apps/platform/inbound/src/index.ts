@@ -55,7 +55,9 @@ export default {
     const probeNonce = message.headers.get('x-postey-probe');
     if (probeNonce && (await isOurProbe(env, toDomain, probeNonce))) return;
 
-    /* support+billing@ lands in support@ when there is no exact address. */
+    /* support+billing@ lands in support@ when there is no exact address.
+     * A query error must throw, not read as "no such address": rejecting is
+     * a permanent bounce, while a thrown error lets the sender retry. */
     const findAddress = (local: string) =>
       env.DB.prepare(
         `SELECT a.id, a.domain_id FROM inbox_addresses a
@@ -63,8 +65,7 @@ export default {
          WHERE d.name = ? AND a.local_part = ?`
       )
         .bind(toDomain, local)
-        .first<{ id: string; domain_id: string }>()
-        .catch(() => null);
+        .first<{ id: string; domain_id: string }>();
     let address = await findAddress(localPart);
     if (!address && localPart.includes('+')) address = await findAddress(localPart.split('+')[0]);
     if (!address) {

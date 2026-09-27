@@ -57,7 +57,13 @@ const SAMPLE: Record<string, string> = {
   url: '#',
 };
 const fillVars = (s: string): string =>
-  s.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, v: string) => SAMPLE[v] ?? `[${v}]`);
+  s.replace(
+    /\{\{\{\s*([\w.]+)\s*\}\}\}|\{\{\s*([\w.]+)\s*\}\}/g,
+    (_, raw?: string, escaped?: string) => {
+      const v = (raw ?? escaped) as string;
+      return SAMPLE[v] ?? `[${v}]`;
+    }
+  );
 
 /**
  * Double-buffered preview: rewriting one iframe's srcdoc reloads its document
@@ -407,7 +413,10 @@ function TemplatesPage(): ReactElement {
                 )}
                 <p className="text-[11px] leading-relaxed text-ink-soft">
                   Variables like <span className="font-mono text-accent-deep">{'{{name}}'}</span>{' '}
-                  are declared automatically from the body and validated at send time.
+                  are declared automatically from the body and validated at send time. In HTML
+                  they're escaped; use{' '}
+                  <span className="font-mono text-accent-deep">{'{{{html}}}'}</span> to insert
+                  trusted HTML as-is.
                 </p>
               </div>
               <div className="flex min-w-0 flex-col border-r border-line-soft">

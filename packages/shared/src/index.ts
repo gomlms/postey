@@ -105,15 +105,32 @@ export interface StoredAttachment {
   size: number;
 }
 
-/** Minimal {{var}} template rendering - no logic, just substitution. */
+const escapeHtml = (s: string): string =>
+  s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+/** Minimal template rendering - no logic, just substitution. In HTML,
+ *  {{var}} is escaped so a value like a user's name can't inject markup or
+ *  links into mail from your domain; {{{var}}} inserts it as-is, for values
+ *  you trust to be HTML. Subject and text are plain, so both forms insert
+ *  the value unchanged there. */
 export function renderTemplate(
   source: string,
-  variables: Record<string, string | number | boolean>
+  variables: Record<string, string | number | boolean>,
+  opts: { html?: boolean } = {}
 ): string {
-  return source.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_, key: string) => {
-    const value = variables[key];
-    return value === undefined ? '' : String(value);
-  });
+  return source.replace(
+    /\{\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}\}|\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g,
+    (_, raw: string | undefined, escaped: string | undefined) => {
+      const value = variables[(raw ?? escaped) as string];
+      if (value === undefined) return '';
+      return opts.html && escaped ? escapeHtml(String(value)) : String(value);
+    }
+  );
 }
 
 /* ── statuses & events ───────────────────────────────────────────── */

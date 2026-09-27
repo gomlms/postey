@@ -6,6 +6,17 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Fixed
+
+- BCC recipients stay hidden when every To address is suppressed. Before, the BCC list was sent as the visible To list, so each BCC recipient saw the others. Now CC stands in for To when there is one; with only BCC left, each recipient gets their own copy addressed to them alone.
+- Mail to your inbox addresses is no longer bounced when the database has a brief error. The address lookup used to treat any error as "no such address" and send a permanent rejection; it now fails temporarily so the sending server retries.
+- Retrying a send with the same Idempotency-Key while the first request is still sending now returns 409 (code `concurrent_idempotent_requests`) instead of 200. Before, the retry reported success even if the first attempt then failed, and nothing was sent. The same applies to replies.
+- A reply whose body couldn't be stored is marked failed, so retrying it sends it. Before, it stayed in "sending" and retries reported success. Failure-status writes are also retried once, so a database error there can't leave a send stuck.
+
+### Changed
+
+- Template variables are HTML-escaped in the HTML part, so a value like a user's name can't inject links or markup into mail from your domain. Use `{{{name}}}` (triple braces) where a variable holds HTML you trust. Subject and text are unchanged.
+
 ## 0.0.53 - 2026-09-27
 
 ### Changed

@@ -81,22 +81,50 @@ export async function deliverNow(
     tags_json: args.tagsJson,
   };
 
+  /* Cloudflare needs a To. When suppression emptied To, CC stands in (those
+   * addresses were visible anyway). BCC never does: listing them in To
+   * would show every BCC recipient to the others, so with only BCC left
+   * each gets their own copy, addressed to them alone. */
+  const envelopes: { to: string[]; cc: string[]; bcc: string[] }[] =
+    lists.to.length || lists.cc.length
+      ? [
+          {
+            to: lists.to.length ? lists.to : lists.cc,
+            cc: lists.to.length ? lists.cc : [],
+            bcc: lists.bcc,
+          },
+        ]
+      : lists.bcc.map((address) => ({ to: [address], cc: [], bcc: [] }));
+
   let response: { messageId?: string } | undefined;
-  try {
-    response = await env.EMAIL.send({
-      to: lists.to.length ? lists.to : lists.cc.length ? lists.cc : lists.bcc,
-      ...(lists.to.length && lists.cc.length ? { cc: lists.cc } : {}),
-      ...(lists.bcc.length && (lists.to.length || lists.cc.length) ? { bcc: lists.bcc } : {}),
-      from: { email: args.fromEmail, ...(args.fromName ? { name: args.fromName } : {}) },
-      ...(args.replyTo ? { replyTo: args.replyTo } : {}),
-      subject: args.subject,
-      ...(args.html ? { html: args.html } : {}),
-      ...(args.text ? { text: args.text } : {}),
-      ...(args.headers ? { headers: args.headers } : {}),
-      ...(args.attachments?.length ? { attachments: args.attachments } : {}),
-    });
-  } catch (raw) {
-    const err = raw as Error & { code?: string };
+  /** Copies Cloudflare refused, by the address they were addressed to. */
+  const refused: { to: string; err: Error & { code?: string } }[] = [];
+  for (const envelope of envelopes) {
+    try {
+      const accepted = await env.EMAIL.send({
+        to: envelope.to,
+        ...(envelope.cc.length ? { cc: envelope.cc } : {}),
+        ...(envelope.bcc.length ? { bcc: envelope.bcc } : {}),
+        from: { email: args.fromEmail, ...(args.fromName ? { name: args.fromName } : {}) },
+        ...(args.replyTo ? { replyTo: args.replyTo } : {}),
+        subject: args.subject,
+        ...(args.html ? { html: args.html } : {}),
+        ...(args.text ? { text: args.text } : {}),
+        ...(args.headers ? { headers: args.headers } : {}),
+        ...(args.attachments?.length ? { attachments: args.attachments } : {}),
+      });
+      response ??= accepted;
+    } catch (raw) {
+      const err = raw as Error & { code?: string };
+      refused.push({ to: envelope.to[0] ?? '', err });
+      // A cap or rate limit refuses every remaining copy too.
+      if (err.code === 'E_DAILY_LIMIT_EXCEEDED' || err.code === 'E_RATE_LIMIT_EXCEEDED') break;
+    }
+  }
+
+  const firstRefusal = refused[0];
+  if (!response && firstRefusal) {
+    const err = firstRefusal.err;
     const code = err.code ?? 'E_UNKNOWN';
 
     if (code === 'E_DAILY_LIMIT_EXCEEDED') {
@@ -104,7 +132,10 @@ export async function deliverNow(
         'INSERT INTO quota_usage (day, rejected) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET rejected = rejected + 1'
       )
         .bind(day)
-        .run();
+        .run()
+        .catch((err) =>
+          console.error(`send ${args.id}: counting the daily-cap rejection failed`, err)
+        );
       // Retryable: no email.failed webhook, or receivers would see
       // failed and then sent once the caller's retry goes through.
       await setStatus(env, args.id, 'failed', code, err.message);
@@ -208,6 +239,17 @@ export async function deliverNow(
         .catch((again) => console.error(`send ${args.id}: recording failed twice`, again))
     );
   }
+  /* Separate BCC copies Cloudflare refused while others went out: the
+   * message counts as sent, those recipients as failed. */
+  if (refused.length) {
+    await env.DB.batch(
+      refused.map(({ to, err }) =>
+        env.DB.prepare(
+          "UPDATE message_recipients SET status = 'failed', error = ?, updated_at = ? WHERE message_id = ? AND address = ?"
+        ).bind(err.code ?? 'E_UNKNOWN', now, args.id, to)
+      )
+    ).catch((err) => console.error(`send ${args.id}: recording refused copies failed`, err));
+  }
   await dispatchWebhooks(env, ctx, webhookRow, 'sent');
   return { kind: 'sent' };
 }
@@ -231,20 +273,32 @@ async function setStatus(
   message: string | null
 ): Promise<void> {
   const now = Date.now();
-  await env.DB.batch([
-    env.DB.prepare(
-      'UPDATE messages SET status = ?, error_code = ?, error_message = ?, completed_at = ? WHERE id = ?'
-    ).bind(status, code, message ? message.slice(0, 500) : null, now, messageId),
-    env.DB.prepare(
-      "UPDATE message_recipients SET status = ?, error = ?, updated_at = ? WHERE message_id = ? AND status IN ('queued')"
-    ).bind(status, code, now, messageId),
-    eventStmt(
-      env,
-      messageId,
-      status === 'suppressed' ? 'suppressed' : 'failed',
-      code ? JSON.stringify({ code }) : null
-    ),
-  ]);
+  const write = (): Promise<unknown> =>
+    env.DB.batch([
+      env.DB.prepare(
+        'UPDATE messages SET status = ?, error_code = ?, error_message = ?, completed_at = ? WHERE id = ?'
+      ).bind(status, code, message ? message.slice(0, 500) : null, now, messageId),
+      env.DB.prepare(
+        "UPDATE message_recipients SET status = ?, error = ?, updated_at = ? WHERE message_id = ? AND status IN ('queued')"
+      ).bind(status, code, now, messageId),
+      eventStmt(
+        env,
+        messageId,
+        status === 'suppressed' ? 'suppressed' : 'failed',
+        code ? JSON.stringify({ code }) : null
+      ),
+    ]);
+  /* Nothing was sent, so the caller must still get Cloudflare's answer: a
+   * throw here would turn it into a 500 and leave the row in 'sending'. One
+   * retry, then log - a row left in 'sending' answers retries with 409. */
+  try {
+    await write();
+  } catch {
+    await new Promise((r) => setTimeout(r, 500));
+    await write().catch((err) =>
+      console.error(`send ${messageId}: recording status '${status}' failed twice`, err)
+    );
+  }
 }
 
 /* ── outbound webhooks ───────────────────────────────────────────── */
