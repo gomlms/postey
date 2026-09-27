@@ -1,7 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MailOpen, MoreHorizontal, Paperclip, SquarePen, Trash2, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Ban,
+  ExternalLink,
+  MailOpen,
+  Paperclip,
+  Reply,
+  SquarePen,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { api, fmtTime, fmtWhen, fmtSize } from '@/lib/api';
 import { cleanSnippet, EmailBody } from '@/lib/email-view';
 import { LaneChip, receivingLane, type DomainRow } from '@/lib/domains';
@@ -14,7 +25,6 @@ import {
   Input,
   Modal,
   Skeleton,
-  useEscapeLayer,
 } from '@/lib/ui';
 import type { InboxAddressRow } from './__root';
 
@@ -86,6 +96,123 @@ interface Conversation {
   counterpart: string | null;
   had_unread: boolean;
   messages: ConvMessage[];
+}
+
+/* ── conversation list ───────────────────────────────────────────── */
+
+type ListFilter = 'all' | 'unread' | 'turn';
+
+const isUnread = (m: MessageRow): boolean => m.direction === 'inbound' && !m.read_at;
+/** They spoke last on a thread they're part of - the ball is in our court. */
+const isYourTurn = (m: MessageRow): boolean =>
+  m.direction === 'inbound' && m.last_kind === 'inbound';
+
+/** Group label for the list: Today, Yesterday, This week, then months. */
+const dayLabel = (ms: number): string => {
+  const d = new Date(ms);
+  const now = new Date();
+  const startOf = (x: Date): number =>
+    new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((startOf(now) - startOf(d)) / 86_400_000);
+  if (days <= 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return 'This week';
+  return d.toLocaleDateString(undefined, {
+    month: 'long',
+    ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
+  });
+};
+
+const pill = 'rounded-full px-[7px] py-px font-mono text-[9.5px] font-bold whitespace-nowrap';
+
+function ConversationRow({
+  m,
+  active,
+  search,
+  via,
+  onPick,
+}: {
+  m: MessageRow;
+  active: boolean;
+  search: InboxSearch;
+  /** The receiving address's local part, shown in the All mail view. */
+  via?: string;
+  onPick: () => void;
+}): ReactElement {
+  const sent = m.direction === 'outbound';
+  const unread = isUnread(m);
+  const who = sent ? m.to_email : m.from_name || m.from_email;
+  const snippet = cleanSnippet(m.snippet);
+  return (
+    <Link
+      to="/inbox"
+      search={search}
+      onClick={onPick}
+      className={`relative grid grid-cols-[30px_1fr] gap-2.5 border-b border-[#efe9df] py-[11px] pl-3 pr-3.5 transition ${
+        active ? 'bg-paper-deep' : 'hover:bg-paper/80'
+      }`}
+    >
+      {active && <span className="absolute inset-y-2 left-0 w-[3px] rounded-r-[3px] bg-accent" />}
+      {sent ? (
+        <span
+          aria-hidden
+          className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-dashed border-line bg-card text-ink-soft"
+        >
+          <ArrowUpRight className="h-3 w-3" />
+        </span>
+      ) : (
+        <Avatar side="them" label={initialsOf(m.from_name, m.from_email)} />
+      )}
+      <div className="min-w-0">
+        <div className="flex items-baseline justify-between gap-2">
+          <span
+            className={`flex min-w-0 items-center gap-1.5 text-[13px] text-ink ${
+              unread ? 'font-bold' : 'font-medium'
+            }`}
+          >
+            {unread && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
+            <span className="truncate" title={sent ? m.to_email : m.from_email}>
+              {who}
+            </span>
+          </span>
+          <span
+            className={`shrink-0 text-[10.5px] tabular-nums ${
+              unread ? 'font-semibold text-accent-deep' : 'text-ink-soft'
+            }`}
+            title={fmtTime(m.created_at)}
+          >
+            {fmtWhen(m.created_at)}
+          </span>
+        </div>
+        <p className={`mt-px truncate text-[12.5px] text-ink ${unread ? 'font-semibold' : ''}`}>
+          {m.subject}
+        </p>
+        {snippet && (
+          <p className="mt-px truncate text-[11.5px] text-ink-soft">
+            {m.last_kind === 'outbound' && !sent && <span className="font-medium">You: </span>}
+            {snippet}
+          </p>
+        )}
+        <div className="mt-1.5 flex items-center gap-1.5">
+          {sent ? (
+            <span className={`${pill} bg-ok-soft text-ok`}>sent</span>
+          ) : isYourTurn(m) ? (
+            <span className={`${pill} bg-warn-soft text-warn`}>your turn</span>
+          ) : (
+            <span className={`${pill} bg-ok-soft text-ok`}>waiting</span>
+          )}
+          {m.thread_count > 1 && (
+            <span className={`${pill} bg-paper-deep font-medium text-ink-soft tabular-nums`}>
+              {m.thread_count} msgs
+            </span>
+          )}
+          {via && (
+            <span className="ml-auto truncate font-mono text-[10px] text-ink-soft">{via}</span>
+          )}
+        </div>
+      </div>
+    </Link>
+  );
 }
 
 function InboxPage(): ReactElement {
@@ -172,126 +299,122 @@ function InboxPage(): ReactElement {
     },
   });
 
-  const unreadCount =
-    messages.data?.filter((m) => m.direction === 'inbound' && !m.read_at).length ?? 0;
+  const [filter, setFilter] = useState<ListFilter>('all');
+  const counts = {
+    unread: messages.data?.filter(isUnread).length ?? 0,
+    turn: messages.data?.filter(isYourTurn).length ?? 0,
+  };
+  const shown = messages.data?.filter((m) =>
+    filter === 'unread' ? isUnread(m) : filter === 'turn' ? isYourTurn(m) : true
+  );
+  const addressLabel = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of addresses.data ?? []) map.set(a.id, `${a.local_part}@`);
+    return map;
+  }, [addresses.data]);
+  const filterTab = (key: ListFilter, label: string, n?: number): ReactElement => (
+    <button
+      type="button"
+      aria-pressed={filter === key}
+      onClick={() => setFilter(key)}
+      className={`flex items-center gap-1.5 border-b-2 px-2.5 pb-2 pt-1.5 text-[12px] font-medium transition ${
+        filter === key ? 'border-ink text-ink' : 'border-transparent text-ink-soft hover:text-ink'
+      }`}
+    >
+      {label}
+      {n !== undefined && (
+        <span
+          className={`rounded-full px-1.5 font-mono text-[10px] tabular-nums ${
+            filter === key ? 'bg-ink-deep text-cream' : 'bg-paper-deep'
+          }`}
+        >
+          {n}
+        </span>
+      )}
+    </button>
+  );
 
   return (
     <div className="flex h-[calc(100dvh-100px)] gap-0 overflow-hidden rounded-2xl border border-line-soft bg-card shadow-[0_1px_2px_rgba(30,25,18,0.04)] md:h-[calc(100vh-72px)]">
-      {/* message list */}
+      {/* conversation list */}
       <div
         className={`w-full shrink-0 flex-col border-r border-line-soft md:flex md:w-[320px] ${
           msg ? 'hidden' : 'flex'
         }`}
       >
-        <div className="flex items-start justify-between gap-2 border-b border-line-soft px-4 py-3">
-          <div className="min-w-0">
-            <h1 className="truncate font-mono text-[13.5px] font-semibold text-ink">{title}</h1>
-            {messages.data ? (
-              <p className="mt-0.5 text-[11px] text-ink-soft">
-                {messages.data.length} conversation{messages.data.length === 1 ? '' : 's'}
-                {unreadCount > 0 && (
-                  <>
-                    {' · '}
-                    <span className="font-semibold text-ink">{unreadCount} unread</span>
-                  </>
-                )}
-              </p>
-            ) : (
-              <Skeleton className="mt-1.5 h-2.5 w-16" />
-            )}
+        <div className="border-b border-line-soft px-4 pt-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h1
+                className={`truncate font-semibold text-ink ${
+                  selectedAddress ? 'font-mono text-[13.5px]' : 'text-[15px]'
+                }`}
+              >
+                {title}
+              </h1>
+              {messages.data ? (
+                <p className="mt-0.5 text-[11px] text-ink-soft">
+                  {!selectedAddress && addresses.data && addresses.data.length > 0 && (
+                    <>
+                      {addresses.data.length} address{addresses.data.length === 1 ? '' : 'es'}
+                      {' · '}
+                    </>
+                  )}
+                  {messages.data.length} conversation{messages.data.length === 1 ? '' : 's'}
+                </p>
+              ) : (
+                <Skeleton className="mt-1.5 h-2.5 w-24" />
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {(addresses.data?.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setComposing(true)}
+                  className="flex items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-[11.5px] font-semibold text-white transition hover:bg-accent-deep"
+                >
+                  <SquarePen className="h-3 w-3" /> New
+                </button>
+              )}
+              {selectedAddress && (
+                <button
+                  type="button"
+                  aria-label={`Remove ${title}`}
+                  onClick={() => setRemoving(true)}
+                  className="rounded-lg p-1.5 text-ink-soft/70 transition hover:bg-bad-soft hover:text-bad"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {(addresses.data?.length ?? 0) > 0 && (
-              <button
-                type="button"
-                onClick={() => setComposing(true)}
-                className="flex items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-[11.5px] font-semibold text-white transition hover:bg-accent-deep"
-              >
-                <SquarePen className="h-3 w-3" /> New email
-              </button>
-            )}
-            {selectedAddress && (
-              <button
-                type="button"
-                aria-label={`Remove ${title}`}
-                onClick={() => setRemoving(true)}
-                className="rounded-lg p-1.5 text-ink-soft/70 transition hover:bg-bad-soft hover:text-bad"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            )}
+          <div className="mt-2.5 flex gap-0.5">
+            {filterTab('all', 'All')}
+            {filterTab('unread', 'Unread', counts.unread)}
+            {filterTab('turn', 'Your turn', counts.turn)}
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {messages.data?.length ? (
+          {shown?.length ? (
             <>
-              {messages.data.map((m) => {
-                const active = m.id === msg;
-                const sent = m.direction === 'outbound';
-                const unread = !sent && !m.read_at;
+              {shown.map((m, i) => {
+                const day = dayLabel(m.created_at);
+                const prev = shown[i - 1];
                 return (
-                  <Link
-                    key={m.id}
-                    to="/inbox"
-                    search={{ ...(addr ? { addr } : {}), msg: m.id }}
-                    onClick={() => setAutoOpened(null)}
-                    className={`block border-b border-[#efe9df] px-4 py-3 transition ${
-                      active
-                        ? 'border-l-[3px] border-l-accent bg-accent-soft pl-[13px]'
-                        : 'hover:bg-paper/60'
-                    }`}
-                  >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <p
-                        className={`flex min-w-0 items-baseline gap-1.5 text-[13px] text-ink ${
-                          unread ? 'font-bold' : 'font-medium'
-                        }`}
-                      >
-                        {unread && (
-                          <span className="h-1.5 w-1.5 shrink-0 self-center rounded-full bg-accent" />
-                        )}
-                        {sent ? (
-                          <>
-                            <span className="min-w-0 truncate" title={m.to_email}>
-                              <span className="text-ink-soft">→ </span>
-                              {m.to_email.split('@')[0]}
-                            </span>
-                            <span className="shrink-0 rounded-full bg-ok-soft px-1.5 py-px font-mono text-[9.5px] font-bold text-ok">
-                              sent
-                            </span>
-                          </>
-                        ) : (
-                          <span className="min-w-0 truncate">{m.from_name || m.from_email}</span>
-                        )}
-                        {m.thread_count > 1 && (
-                          <span className="shrink-0 font-mono text-[10.5px] font-medium text-ink-soft tabular-nums">
-                            {m.thread_count}
-                          </span>
-                        )}
-                      </p>
-                      <span
-                        className="shrink-0 text-[10.5px] text-ink-soft tabular-nums"
-                        title={fmtTime(m.created_at)}
-                      >
-                        {fmtWhen(m.created_at)}
-                      </span>
-                    </div>
-                    <p
-                      className={`mt-0.5 truncate text-[12.5px] text-ink ${
-                        unread ? 'font-semibold' : ''
-                      }`}
-                    >
-                      {m.subject}
-                    </p>
-                    {(m.snippet || (m.last_kind === 'outbound' && !sent)) && (
-                      <p className="mt-0.5 truncate text-[11.5px] text-ink-soft">
-                        {m.last_kind === 'outbound' && !sent && (
-                          <span className="font-medium text-ink-soft/80">You replied · </span>
-                        )}
-                        {cleanSnippet(m.snippet)}
-                      </p>
+                  <div key={m.id}>
+                    {(!prev || dayLabel(prev.created_at) !== day) && (
+                      <div className="sticky top-0 z-[1] border-b border-[#efe9df] bg-card px-4 pb-1.5 pt-3 font-mono text-[10px] uppercase tracking-[0.06em] text-ink-soft">
+                        {day}
+                      </div>
                     )}
-                  </Link>
+                    <ConversationRow
+                      m={m}
+                      active={m.id === msg}
+                      search={{ ...(addr ? { addr } : {}), msg: m.id }}
+                      via={addr ? undefined : addressLabel.get(m.address_id)}
+                      onPick={() => setAutoOpened(null)}
+                    />
+                  </div>
                 );
               })}
               {pages.hasNextPage && (
@@ -307,6 +430,10 @@ function InboxPage(): ReactElement {
             </>
           ) : messages.isLoading ? (
             <ListSkeleton />
+          ) : messages.data?.length ? (
+            <div className="px-4 py-8 text-center text-xs leading-relaxed text-ink-soft">
+              {filter === 'unread' ? 'No unread mail.' : 'Nothing is waiting on you.'}
+            </div>
           ) : (
             <div className="px-4 py-8 text-center text-xs leading-relaxed text-ink-soft">
               {addresses.data?.length
@@ -318,39 +445,39 @@ function InboxPage(): ReactElement {
       </div>
 
       {/* thread */}
-      <div
-        className={`min-w-0 flex-1 overflow-y-auto bg-card px-4 py-5 md:block md:px-8 md:py-6 ${
-          msg ? 'block' : 'hidden'
-        }`}
-      >
-        {msg && (
-          <Link
-            to="/inbox"
-            search={addr ? { addr } : {}}
-            className="mb-3 inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-soft md:hidden"
-          >
-            ← {title}
-          </Link>
-        )}
+      <div className={`min-w-0 flex-1 flex-col md:flex ${msg ? 'flex' : 'hidden'}`}>
         {msg && detail.data ? (
-          <ConversationView key={msg} d={detail.data} />
-        ) : msg && detail.isError ? (
-          <div className="flex h-full items-center justify-center">
-            <div className="max-w-sm text-center">
-              <p className="text-sm font-semibold text-ink">Couldn't open this thread.</p>
-              <ErrorNote error={detail.error} />
-            </div>
-          </div>
-        ) : msg || messages.isLoading || addresses.isLoading ? (
-          <ThreadSkeleton />
-        ) : addresses.data?.length === 0 ? (
-          <SetupCard />
+          <ConversationView key={msg} d={detail.data} backSearch={addr ? { addr } : {}} />
         ) : (
-          <div className="flex h-full items-center justify-center">
-            <div className="text-center text-ink-soft">
-              <MailOpen className="mx-auto h-8 w-8 text-ink-soft/40" />
-              <p className="mt-3 text-sm">Select a message to read the thread.</p>
-            </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 md:px-8 md:py-6">
+            {msg && (
+              <Link
+                to="/inbox"
+                search={addr ? { addr } : {}}
+                className="mb-3 inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-soft md:hidden"
+              >
+                ← {title}
+              </Link>
+            )}
+            {msg && detail.isError ? (
+              <div className="flex h-full items-center justify-center">
+                <div className="max-w-sm text-center">
+                  <p className="text-sm font-semibold text-ink">Couldn't open this thread.</p>
+                  <ErrorNote error={detail.error} />
+                </div>
+              </div>
+            ) : msg || messages.isLoading || addresses.isLoading ? (
+              <ThreadSkeleton />
+            ) : addresses.data?.length === 0 ? (
+              <SetupCard />
+            ) : (
+              <div className="flex h-full items-center justify-center">
+                <div className="text-center text-ink-soft">
+                  <MailOpen className="mx-auto h-8 w-8 text-ink-soft/40" />
+                  <p className="mt-3 text-sm">Select a message to read the thread.</p>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -668,7 +795,10 @@ function Composer({
   );
 }
 
-/* ── thread view ─────────────────────────────────────────────────── */
+/* ── thread view ─────────────────────────────────────────────────────
+ * Gmail's reading layout: a pinned toolbar, the subject with its chips,
+ * messages flat on the pane (read ones as one-line rows, a long middle
+ * folded behind a count), and Reply opening the composer in place. */
 
 /** "SP" for "shiva prasad", "S" for a bare address. */
 const initialsOf = (name: string | null | undefined, email: string): string => {
@@ -679,13 +809,21 @@ const initialsOf = (name: string | null | undefined, email: string): string => {
     .join('');
 };
 
-function Avatar({ side, label }: { side: 'you' | 'them'; label: string }): ReactElement {
+function Avatar({
+  side,
+  label,
+  size = 'md',
+}: {
+  side: 'you' | 'them';
+  label: string;
+  size?: 'md' | 'lg';
+}): ReactElement {
   return (
     <span
       aria-hidden
-      className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] font-bold ${
-        side === 'you' ? 'bg-accent text-white' : 'border border-line bg-paper-deep text-ink'
-      }`}
+      className={`inline-flex shrink-0 items-center justify-center rounded-full font-mono font-bold ${
+        size === 'lg' ? 'h-10 w-10 text-[12.5px]' : 'h-7 w-7 text-[10.5px]'
+      } ${side === 'you' ? 'bg-accent text-white' : 'border border-line bg-paper-deep text-ink'}`}
     >
       {label}
     </span>
@@ -705,7 +843,99 @@ const attachmentUrl = (m: ConvMessage, index: number): string =>
     ? `/api/inbox/messages/${m.id}/attachments/${index}`
     : `/api/messages/${m.id}/attachments/${index}`;
 
-function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactElement {
+/** "Tue, 22 Sep, 16:20" - the expanded header's full stamp. */
+const fmtStamp = (ms: number): string =>
+  new Date(ms).toLocaleString(undefined, {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+/** One line of body text for a folded message. */
+const snippetOf = (m: ConvMessage): string => {
+  const raw = m.text ?? (m.html ? m.html.replace(/<style[\s\S]*?<\/style>|<[^>]+>/gi, ' ') : '');
+  return (
+    cleanSnippet(
+      raw
+        .replace(/&nbsp;/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 200)
+    ) ?? ''
+  );
+};
+
+/* Raster images get a real thumbnail (an <img> never runs anything);
+ * everything else shows its extension. */
+const PREVIEWABLE = /^image\/(png|jpe?g|gif|webp|avif)$/i;
+
+function AttachmentTiles({ m, files }: { m: ConvMessage; files: InboxAttachment[] }): ReactElement {
+  return (
+    <div className="mt-5 border-t border-line-soft pt-3">
+      <p className="text-[13px] font-semibold text-ink">
+        {files.length === 1 ? 'One attachment' : `${files.length} attachments`}
+      </p>
+      <div className="mt-2.5 flex flex-wrap gap-2.5">
+        {files.map((a) => {
+          const ext = (a.filename.split('.').pop() ?? 'file').slice(0, 4).toUpperCase();
+          return (
+            <a
+              key={a.index}
+              href={attachmentUrl(m, a.index)}
+              download={a.filename}
+              title={`Download ${a.filename}`}
+              className="w-[180px] max-w-full overflow-hidden rounded-lg border border-line-soft bg-card transition hover:border-accent/50"
+            >
+              <div className="flex h-24 items-center justify-center bg-paper">
+                {PREVIEWABLE.test(a.type) ? (
+                  <img
+                    src={attachmentUrl(m, a.index)}
+                    alt=""
+                    loading="lazy"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <span
+                    className={`flex h-11 w-9 items-end justify-center rounded-md pb-1.5 font-mono text-[9px] font-bold ${
+                      ext === 'PDF' ? 'bg-bad-soft text-bad' : 'bg-paper-deep text-ink-soft'
+                    }`}
+                  >
+                    {ext}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 bg-paper-deep px-2.5 py-2 text-[12px] font-medium text-ink">
+                <Paperclip className="h-3 w-3 shrink-0 text-ink-soft" />
+                <span className="min-w-0 truncate">{a.filename}</span>
+                <span className="ml-auto shrink-0 font-mono text-[10px] text-ink-soft">
+                  {fmtSize(a.size)}
+                </span>
+              </div>
+            </a>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Message({
+  m,
+  ourAddress,
+  isNew,
+  onCollapse,
+  onReply,
+}: {
+  m: ConvMessage;
+  ourAddress: string | null;
+  isNew: boolean;
+  /** Absent for the newest message, which always stays open. */
+  onCollapse?: () => void;
+  onReply?: () => void;
+}): ReactElement {
+  const ourSide = m.kind === 'outbound';
   const cidMap = useMemo(() => {
     const map: Record<string, string> = {};
     for (const a of m.attachments) {
@@ -714,55 +944,71 @@ function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactEle
     return map;
   }, [m]);
   const files = m.attachments.filter((a) => !(a.disposition === 'inline' && a.content_id));
+  const replyAddress = m.reply_to && m.reply_to !== m.from ? m.reply_to : null;
+
+  const who = (
+    <>
+      <p className="truncate text-[14px] leading-5 text-ink">
+        <span className="font-semibold">{ourSide ? 'You' : m.from_name || m.from}</span>{' '}
+        <span className="text-[12px] text-ink-soft">
+          &lt;{ourSide ? (ourAddress ?? m.from) : m.from}&gt;
+        </span>
+      </p>
+      <p className="truncate text-[12px] text-ink-soft">
+        to {m.to.join(', ')}
+        {replyAddress && <> · reply-to {replyAddress}</>}
+      </p>
+    </>
+  );
 
   return (
-    <div
-      className={`overflow-hidden rounded-[14px] border border-line-soft px-4.5 pb-4 pt-3.5 ${
-        ourSide ? 'bg-paper' : 'bg-white'
-      }`}
-    >
-      <div className="flex items-start gap-2.5">
-        <Avatar
-          side={ourSide ? 'you' : 'them'}
-          label={ourSide ? 'Y' : initialsOf(m.from_name, m.from)}
-        />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[13.5px] leading-5 text-ink">
-            <span className="font-semibold">{ourSide ? 'You' : m.from_name || m.from}</span>
-            {(ourSide || m.from_name) && <span className="ml-1.5 text-ink-soft">{m.from}</span>}
-          </p>
-          <p className="truncate text-[11.5px] leading-4 text-ink-soft">to {m.to.join(', ')}</p>
-        </div>
-        <span
-          className="shrink-0 font-mono text-[10.5px] leading-5 text-ink-soft"
-          title={fmtTime(m.created_at)}
-        >
-          {fmtWhen(m.created_at)}
-        </span>
-      </div>
-
-      <div className="mt-3 pl-9.5">
-        <EmailBody html={m.html} text={m.text} cidMap={cidMap} />
-        {files.length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-2">
-            {files.map((a) => (
-              <a
-                key={a.index}
-                href={attachmentUrl(m, a.index)}
-                download={a.filename}
-                className="flex items-center gap-2 rounded-[10px] border border-line-soft bg-paper px-3 py-1.5 text-xs transition hover:border-accent/40"
+    <div className="grid grid-cols-[40px_1fr] gap-4 py-4">
+      <Avatar
+        size="lg"
+        side={ourSide ? 'you' : 'them'}
+        label={ourSide ? 'Y' : initialsOf(m.from_name, m.from)}
+      />
+      <div className="min-w-0">
+        <div className="flex items-start gap-3">
+          {onCollapse ? (
+            <button type="button" onClick={onCollapse} className="min-w-0 flex-1 text-left">
+              {who}
+            </button>
+          ) : (
+            <div className="min-w-0 flex-1">{who}</div>
+          )}
+          <div className="flex shrink-0 items-center gap-1.5 text-[12px] text-ink-soft">
+            {isNew && (
+              <span className="rounded-full bg-accent-soft px-1.5 py-px font-mono text-[9.5px] font-bold uppercase text-accent-deep">
+                New
+              </span>
+            )}
+            <span className="hidden sm:inline" title={fmtTime(m.created_at)}>
+              {fmtStamp(m.created_at)}
+            </span>
+            <span className="sm:hidden" title={fmtTime(m.created_at)}>
+              {fmtWhen(m.created_at)}
+            </span>
+            {onReply && (
+              <button
+                type="button"
+                aria-label="Reply"
+                title="Reply"
+                onClick={onReply}
+                className="rounded-full p-1.5 text-ink-soft transition hover:bg-paper-deep hover:text-ink"
               >
-                <Paperclip className="h-3 w-3 shrink-0 text-ink-soft" />
-                <span className="max-w-52 truncate font-semibold text-accent-deep">
-                  {a.filename}
-                </span>
-                <span className="font-mono text-[10px] text-ink-soft">{fmtSize(a.size)}</span>
-              </a>
-            ))}
+                <Reply className="h-4 w-4" />
+              </button>
+            )}
           </div>
-        )}
+        </div>
+
+        <div className="mt-3.5">
+          <EmailBody html={m.html} text={m.text} cidMap={cidMap} />
+        </div>
+        {files.length > 0 && <AttachmentTiles m={m} files={files} />}
         {ourSide && m.status && (
-          <p className="mt-2.5 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-soft">
+          <p className="mt-3 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-soft">
             <span className={`inline-block h-1.5 w-1.5 rounded-full ${statusDot(m.status)}`} />
             {m.status}
           </p>
@@ -772,14 +1018,47 @@ function Message({ m, ourSide }: { m: ConvMessage; ourSide: boolean }): ReactEle
   );
 }
 
-function ConversationView({ d }: { d: Conversation }): ReactElement {
+function FoldedMessage({ m, onOpen }: { m: ConvMessage; onOpen: () => void }): ReactElement {
+  const ourSide = m.kind === 'outbound';
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="grid w-full grid-cols-[40px_1fr_auto] items-center gap-4 py-3 text-left transition hover:bg-paper/60"
+    >
+      <Avatar
+        size="lg"
+        side={ourSide ? 'you' : 'them'}
+        label={ourSide ? 'Y' : initialsOf(m.from_name, m.from)}
+      />
+      <span className="min-w-0 truncate text-[13.5px]">
+        <span className="font-semibold text-ink">{ourSide ? 'You' : m.from_name || m.from}</span>
+        <span className="ml-2 text-ink-soft">{snippetOf(m)}</span>
+      </span>
+      <span className="text-[12px] text-ink-soft" title={fmtTime(m.created_at)}>
+        {fmtWhen(m.created_at)}
+      </span>
+    </button>
+  );
+}
+
+const toolbarBtn =
+  'inline-flex rounded-lg p-2 text-ink-soft transition hover:bg-paper-deep hover:text-ink';
+
+function ConversationView({
+  d,
+  backSearch,
+}: {
+  d: Conversation;
+  backSearch: InboxSearch;
+}): ReactElement {
   const qc = useQueryClient();
   const latestInbound = [...d.messages].reverse().find((m) => m.kind === 'inbound');
+  const latestOutbound = [...d.messages].reverse().find((m) => m.kind === 'outbound');
   const root = d.messages[0];
   const last = d.messages[d.messages.length - 1];
   const anyInbound = d.messages.find((m) => m.kind === 'inbound');
   const themName = anyInbound?.from_name || d.counterpart || null;
-  const themEmail = anyInbound?.from ?? d.counterpart ?? null;
   /* The reply goes to whoever the thread is with: the last inbound sender,
    * or (for a thread we started with no reply yet) the original recipients. */
   const replyTo = latestInbound
@@ -789,13 +1068,43 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
       : d.counterpart
         ? [d.counterpart]
         : [];
+  const replyToLabel =
+    latestInbound?.from_name && replyTo.length === 1
+      ? `${latestInbound.from_name} <${replyTo[0]}>`
+      : replyTo.join(', ');
 
+  /* What's unread stays marked "New" for this visit (the server marks it
+   * read as it's served). */
+  const [newIds] = useState(
+    () => new Set(d.messages.filter((m) => m.kind === 'inbound' && !m.read_at).map((m) => m.id))
+  );
+  /* Open: the newest message (always) and anything unread. Read history
+   * folds to one-line rows; a long middle folds behind a count. */
+  const [expanded, setExpanded] = useState(() => new Set(newIds));
+  const [showMiddle, setShowMiddle] = useState(false);
+  const n = d.messages.length;
+  const firstNew = d.messages.findIndex((m) => newIds.has(m.id));
+  const tailStart = firstNew > 0 ? firstNew : n - 1;
+  const middle = !showMiddle && tailStart - 1 >= 2 ? tailStart - 1 : 0;
+  const toggle = (id: string): void =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const [replying, setReplying] = useState(false);
   const [replyText, setReplyText] = useState('');
   const [files, setFiles] = useState<
     { filename: string; content: string; content_type: string; size: number }[]
   >([]);
   const [fileError, setFileError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const replyBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (replying) replyBox.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [replying]);
   const addFiles = (list: FileList | null): void => {
     if (!list) return;
     setFileError(null);
@@ -832,6 +1141,12 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
     );
     if (fileInput.current) fileInput.current.value = '';
   };
+  const discard = (): void => {
+    setReplying(false);
+    setReplyText('');
+    setFiles([]);
+    setFileError(null);
+  };
 
   const attPayload = files.length
     ? { attachments: files.map(({ size: _s, ...rest }) => rest) }
@@ -851,25 +1166,17 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
             ...attPayload,
           }),
     onSuccess: () => {
-      setReplyText('');
-      setFiles([]);
+      discard();
       void qc.invalidateQueries({ queryKey: ['inbox-conversation', d.seed] });
       void qc.invalidateQueries({ queryKey: ['inbox-messages'] });
     },
   });
-  /* Suppressing a sender lives behind a menu and a confirm, with a short
-   * undo window after - it silently blocks a real person's address. */
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDown = (e: MouseEvent): void => {
-      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [menuOpen]);
-  useEscapeLayer(menuOpen, () => setMenuOpen(false));
+  const send = (): void => {
+    if (replyText.trim() && !reply.isPending) reply.mutate();
+  };
+
+  /* Suppressing a sender sits behind a confirm, with a short undo window
+   * after - it silently blocks a real person's address. */
   const [confirmSuppress, setConfirmSuppress] = useState(false);
   const [undo, setUndo] = useState<{ id: string | null; address: string } | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -905,101 +1212,233 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
     },
   });
 
-  /* Long threads: keep the opener and the newest three open, fold the middle
-   * into one row until asked. */
-  const LONG_THREAD = 8;
-  const [showAll, setShowAll] = useState(false);
-  const folded = d.messages.length > LONG_THREAD && !showAll;
-  const hiddenCount = folded ? d.messages.length - 4 : 0;
-  const visible = folded
-    ? [d.messages[0], ...d.messages.slice(-3)].filter((m): m is ConvMessage => Boolean(m))
-    : d.messages;
-
   const canReply = Boolean(latestInbound || (d.address_id && d.counterpart));
+  const openReply = (): void => {
+    reply.reset();
+    setReplying(true);
+  };
 
-  return (
-    <article className="mx-auto max-w-3xl">
-      <div className="flex items-center justify-between gap-3">
-        <p className="min-w-0 truncate font-mono text-[11px] text-ink-soft">
-          {d.our_address ? `via ${d.our_address}` : 'conversation'} · {d.messages.length} message
-          {d.messages.length === 1 ? '' : 's'}
-        </p>
-        {latestInbound && d.counterpart && (
-          <div ref={menuRef} className="relative shrink-0">
+  const items: ReactElement[] = [];
+  d.messages.forEach((m, i) => {
+    if (middle && i >= 1 && i < tailStart) {
+      if (i === 1) {
+        items.push(
+          <div key="middle" className="relative flex h-7 items-center">
+            <span className="absolute inset-x-0 top-[12px] h-px bg-line-soft" />
+            <span className="absolute inset-x-0 top-[16px] h-px bg-line-soft" />
             <button
               type="button"
-              aria-label="Thread actions"
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((o) => !o)}
-              className={`rounded-lg p-1.5 text-ink-soft transition hover:bg-paper-deep hover:text-ink ${
-                menuOpen ? 'bg-paper-deep text-ink' : ''
-              }`}
+              onClick={() => setShowMiddle(true)}
+              aria-label={`Show ${middle} older messages`}
+              title={`Show ${middle} older messages`}
+              className="relative z-[1] inline-flex h-10 w-10 items-center justify-center rounded-full border border-line bg-card text-[13px] font-medium text-ink-soft tabular-nums transition hover:border-ink-soft hover:text-ink"
             >
-              <MoreHorizontal className="h-4 w-4" />
+              {middle}
             </button>
-            {menuOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 top-full z-20 mt-1 min-w-48 overflow-hidden rounded-[12px] border border-line-soft bg-card py-1 shadow-[0_12px_32px_-12px_rgba(30,25,18,0.35)]"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    suppress.reset();
-                    setConfirmSuppress(true);
-                  }}
-                  className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[13px] text-ink transition hover:bg-paper"
-                >
-                  Suppress sender…
-                </button>
-              </div>
-            )}
           </div>
+        );
+      }
+      return;
+    }
+    const isLast = i === n - 1;
+    const sep = items.length > 0 && !(middle && i === tailStart) ? 'border-t border-line-soft' : '';
+    items.push(
+      <div key={m.id} className={sep}>
+        {isLast || expanded.has(m.id) ? (
+          <Message
+            m={m}
+            ourAddress={d.our_address}
+            isNew={newIds.has(m.id)}
+            onCollapse={isLast ? undefined : () => toggle(m.id)}
+            onReply={m.kind === 'inbound' && canReply ? openReply : undefined}
+          />
+        ) : (
+          <FoldedMessage m={m} onOpen={() => toggle(m.id)} />
         )}
       </div>
+    );
+  });
 
-      <h1 className="mt-2 text-[21px] font-semibold leading-snug text-ink">{d.subject}</h1>
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center gap-0.5 border-b border-line-soft px-2 py-1.5 md:px-4">
+        <Link
+          to="/inbox"
+          search={backSearch}
+          aria-label="Back to the list"
+          title="Back to the list"
+          className={`${toolbarBtn} md:hidden`}
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </Link>
+        <span className="mx-1 h-5 w-px bg-line-soft md:hidden" />
+        {latestOutbound && (
+          <Link
+            to="/emails/$id"
+            params={{ id: latestOutbound.id }}
+            aria-label="Open in email log"
+            title="Open in email log"
+            className={toolbarBtn}
+          >
+            <ExternalLink className="h-4 w-4" />
+          </Link>
+        )}
+        {latestInbound && d.counterpart && (
+          <button
+            type="button"
+            aria-label="Suppress sender"
+            title="Suppress sender…"
+            onClick={() => {
+              suppress.reset();
+              setConfirmSuppress(true);
+            }}
+            className={`${toolbarBtn} hover:!bg-bad-soft hover:!text-bad`}
+          >
+            <Ban className="h-4 w-4" />
+          </button>
+        )}
+        <span className="ml-auto pr-1 font-mono text-[11px] text-ink-soft tabular-nums">
+          {n} message{n === 1 ? '' : 's'}
+        </span>
+      </div>
 
-      {themEmail && d.our_address && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-ink-soft">
-          <Avatar side="them" label={initialsOf(themName, themEmail)} />
-          <span className="font-semibold text-ink">{themName ?? themEmail}</span>
-          {themName && <span>{themEmail}</span>}
-          <span className="px-1">↔</span>
-          <Avatar side="you" label="Y" />
-          <span className="font-semibold text-ink">you</span>
-          <span>{d.our_address}</span>
-          {last && (
-            <span
-              className={`ml-1 rounded-full px-2 py-px font-mono text-[9.5px] font-bold uppercase ${
-                last.kind === 'inbound' ? 'bg-warn-soft text-warn' : 'bg-ok-soft text-ok'
-              }`}
-            >
-              {last.kind === 'inbound' ? 'your turn' : 'waiting on them'}
-            </span>
-          )}
-        </div>
-      )}
-
-      <div className="mt-4 space-y-2.5">
-        {visible.map((m, i) => (
-          <div key={m.id} className="space-y-2.5">
-            {folded && i === 1 && (
-              <button
-                type="button"
-                onClick={() => setShowAll(true)}
-                className="flex w-full items-center gap-3 rounded-[14px] border border-dashed border-line px-4 py-2.5 text-left text-[12.5px] font-medium text-ink-soft transition hover:border-accent/40 hover:text-ink"
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <article className="mx-auto max-w-[880px] px-4 pb-12 pt-5 md:px-6">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 md:pl-14">
+            <h1 className="text-[22px] font-normal leading-snug text-ink">{d.subject}</h1>
+            {d.our_address && (
+              <span
+                title={`Received on ${d.our_address}`}
+                className="rounded bg-paper-deep px-1.5 py-0.5 font-mono text-[10.5px] text-ink"
               >
-                <span className="font-mono text-[10.5px] tabular-nums">{hiddenCount}</span>
-                older message{hiddenCount === 1 ? '' : 's'} · show all
-              </button>
+                {d.our_address.split('@')[0]}@
+              </span>
             )}
-            <Message m={m} ourSide={m.kind === 'outbound'} />
+            {last && latestInbound && (
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono text-[10.5px] ${
+                  last.kind === 'inbound' ? 'bg-warn-soft text-warn' : 'bg-ok-soft text-ok'
+                }`}
+              >
+                {last.kind === 'inbound' ? 'your turn' : 'waiting on them'}
+              </span>
+            )}
           </div>
-        ))}
+
+          <div className="mt-3">{items}</div>
+
+          {canReply &&
+            (replying ? (
+              <div ref={replyBox} className="grid grid-cols-[40px_1fr] gap-4 pt-4">
+                <Avatar size="lg" side="you" label="Y" />
+                <div className="min-w-0 overflow-hidden rounded-xl bg-white shadow-[0_1px_2px_rgba(30,25,18,0.2),0_2px_8px_-2px_rgba(30,25,18,0.18)]">
+                  <div className="flex items-center gap-2 px-3.5 pt-2.5 text-[13px] text-ink">
+                    <Reply className="h-3.5 w-3.5 shrink-0 text-ink-soft" />
+                    <span className="min-w-0 truncate">{replyToLabel}</span>
+                    {d.our_address && (
+                      <span className="ml-auto hidden shrink-0 font-mono text-[10.5px] text-ink-soft sm:inline">
+                        from {d.our_address}
+                      </span>
+                    )}
+                  </div>
+                  <textarea
+                    autoFocus
+                    aria-label={`Reply to ${replyToLabel}`}
+                    className="block h-36 w-full resize-y bg-transparent px-3.5 py-2.5 text-[14px] leading-relaxed text-ink outline-none"
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault();
+                        send();
+                      }
+                    }}
+                  />
+                  {files.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 px-3.5 pb-2">
+                      {files.map((f, i) => (
+                        <span
+                          key={`${f.filename}-${i}`}
+                          className="flex max-w-full items-center gap-1.5 rounded-lg border border-line-soft bg-paper px-2.5 py-1 text-[11.5px]"
+                        >
+                          <Paperclip className="h-3 w-3 shrink-0 text-ink-soft" />
+                          <span className="max-w-44 truncate font-semibold text-ink">
+                            {f.filename}
+                          </span>
+                          <span className="font-mono text-[10px] text-ink-soft">
+                            {fmtSize(f.size)}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${f.filename}`}
+                            onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+                            className="rounded-full p-0.5 text-ink-soft transition hover:bg-paper-deep hover:text-ink"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="px-3.5">
+                    {fileError && (
+                      <p className="pb-1.5 text-[11px] font-semibold text-bad">{fileError}</p>
+                    )}
+                    <ErrorNote error={reply.error} />
+                  </div>
+                  <div className="flex items-center gap-1.5 px-2.5 pb-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={send}
+                      disabled={reply.isPending || !replyText.trim()}
+                      className="rounded-full bg-accent px-5 py-2 text-[13.5px] font-semibold text-white transition hover:bg-accent-deep disabled:opacity-50"
+                    >
+                      {reply.isPending ? 'Sending…' : 'Send'}
+                    </button>
+                    <input
+                      ref={fileInput}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => addFiles(e.target.files)}
+                    />
+                    <button
+                      type="button"
+                      aria-label="Attach files"
+                      title="Attach files"
+                      onClick={() => fileInput.current?.click()}
+                      className={toolbarBtn}
+                    >
+                      <Paperclip className="h-4 w-4" />
+                    </button>
+                    <span className="hidden text-[10.5px] text-ink-soft sm:inline">
+                      plain text · lands in the email log · ⌘↵ sends
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Discard reply"
+                      title="Discard reply"
+                      onClick={discard}
+                      disabled={reply.isPending}
+                      className={`${toolbarBtn} ml-auto`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="pt-5 md:pl-14">
+                <button
+                  type="button"
+                  onClick={openReply}
+                  className="inline-flex items-center gap-2 rounded-full border border-line bg-card py-2 pl-4 pr-5 text-[13.5px] font-medium text-ink transition hover:border-ink-soft hover:bg-paper"
+                >
+                  <Reply className="h-4 w-4 text-ink-soft" /> Reply
+                </button>
+              </div>
+            ))}
+        </article>
       </div>
 
       {confirmSuppress && d.counterpart && (
@@ -1042,72 +1481,7 @@ function ConversationView({ d }: { d: Conversation }): ReactElement {
           )}
         </div>
       )}
-
-      {canReply && (
-        <div className="mt-5 rounded-2xl border border-line bg-paper/60 px-4 py-3">
-          <p className="truncate font-mono text-[10.5px] text-ink-soft">
-            replying as <b className="text-ink">{d.our_address}</b>
-            {replyTo.length > 0 && <> · to {replyTo.join(', ')}</>}
-          </p>
-          <textarea
-            className="mt-2 min-h-[88px] w-full resize-y rounded-[10px] border border-line bg-card px-3 py-2.5 text-[13px] leading-relaxed text-ink outline-none transition placeholder:text-ink-soft/45 focus:border-accent focus:ring-2 focus:ring-accent/15"
-            placeholder={`Reply to ${latestInbound ? (latestInbound.from_name ?? latestInbound.from) : (d.counterpart ?? '')}…`}
-            value={replyText}
-            onChange={(e) => setReplyText(e.target.value)}
-          />
-          {files.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {files.map((f, i) => (
-                <span
-                  key={`${f.filename}-${i}`}
-                  className="flex max-w-full items-center gap-1.5 rounded-lg border border-line-soft bg-card px-2.5 py-1 text-[11.5px]"
-                >
-                  <Paperclip className="h-3 w-3 shrink-0 text-ink-soft" />
-                  <span className="max-w-44 truncate font-semibold text-ink">{f.filename}</span>
-                  <span className="font-mono text-[10px] text-ink-soft">{fmtSize(f.size)}</span>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${f.filename}`}
-                    onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
-                    className="rounded-full p-0.5 text-ink-soft transition hover:bg-paper-deep hover:text-ink"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-          {fileError && <p className="mt-1.5 text-[11px] font-semibold text-bad">{fileError}</p>}
-          <ErrorNote error={reply.error} />
-          <div className="mt-2 flex items-center justify-between">
-            <span className="flex items-center gap-1.5">
-              <input
-                ref={fileInput}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => addFiles(e.target.files)}
-              />
-              <button
-                type="button"
-                aria-label="Attach files"
-                title="Attach files"
-                onClick={() => fileInput.current?.click()}
-                className="rounded-lg p-1.5 text-ink-soft transition hover:bg-card hover:text-ink"
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
-              <span className="text-[10.5px] text-ink-soft">
-                plain text · shows in the email log
-              </span>
-            </span>
-            <Button onClick={() => reply.mutate()} disabled={reply.isPending || !replyText.trim()}>
-              {reply.isPending ? 'Sending…' : 'Send reply'}
-            </Button>
-          </div>
-        </div>
-      )}
-    </article>
+    </div>
   );
 }
 

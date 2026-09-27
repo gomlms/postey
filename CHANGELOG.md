@@ -6,6 +6,12 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Changed
+
+- The Inbox list is easier to scan. Filter tabs show All, Unread or Your turn, with counts. Conversations are grouped by day. Each row shows who wrote, a your turn / waiting / sent label, how many messages the thread has, and (in All mail) which address it came in on.
+- Threads read like Gmail. Messages sit flat on the page: ones you've read fold to a single line, and a long middle folds behind a count you click to expand. The newest message and anything unread stay open, and new messages carry a New tag. Attachments show as tiles, with thumbnails for images.
+- Reply opens the composer in place under the thread, and Cmd/Ctrl+Enter sends. Open in email log and Suppress sender sit in a toolbar that stays in view while you scroll.
+
 ## 0.0.52 - 2026-09-24
 
 ### Changed
