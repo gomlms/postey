@@ -686,28 +686,36 @@ async function getConversation(c: AppCtx): Promise<Response> {
     return c.json({ error: 'Not found' }, 404);
   }
 
-  const entries = await Promise.all([
-    ...outbound.map(async (r) => {
+  /* The newest CONVERSATION_CAP messages across BOTH directions. Windowing
+   * each table separately could leave gaps in the merged list, and loading
+   * every body cost up to twice the R2 reads. */
+  const newest = [
+    ...outbound.map((r) => ({ kind: 'outbound' as const, r })),
+    ...inbound.map((r) => ({ kind: 'inbound' as const, r })),
+  ]
+    .sort((a, b) => Number(b.r.created_at) - Number(a.r.created_at))
+    .slice(0, CONVERSATION_CAP);
+  const entries = await Promise.all(
+    newest.map(async ({ kind, r }) => {
       const body = await loadBody(r.body_r2_key as string | null);
+      if (kind === 'outbound') {
+        return {
+          kind,
+          id: r.id,
+          from: r.from_email,
+          from_name: r.from_name,
+          to: JSON.parse((r.to_json as string) ?? '[]') as string[],
+          subject: r.subject,
+          status: r.status,
+          text: body.text,
+          html: body.html,
+          in_reply_to: r.in_reply_to_inbox_id,
+          created_at: r.created_at,
+          sent_at: r.sent_at,
+        };
+      }
       return {
-        kind: 'outbound' as const,
-        id: r.id,
-        from: r.from_email,
-        from_name: r.from_name,
-        to: JSON.parse((r.to_json as string) ?? '[]') as string[],
-        subject: r.subject,
-        status: r.status,
-        text: body.text,
-        html: body.html,
-        in_reply_to: r.in_reply_to_inbox_id,
-        created_at: r.created_at,
-        sent_at: r.sent_at,
-      };
-    }),
-    ...inbound.map(async (r) => {
-      const body = await loadBody(r.body_r2_key as string | null);
-      return {
-        kind: 'inbound' as const,
+        kind,
         id: r.id,
         from: r.from_email,
         from_name: r.from_name,
@@ -723,12 +731,14 @@ async function getConversation(c: AppCtx): Promise<Response> {
         read_at: r.read_at,
         created_at: r.created_at,
       };
-    }),
-  ]);
+    })
+  );
   entries.sort((a, b) => Number(a.created_at) - Number(b.created_at));
 
   /* Reading the conversation reads its mail - same semantics as get_reply. */
-  const unread = inbound.filter((r) => !r.read_at).map((r) => r.id as string);
+  const unread = newest
+    .filter(({ kind, r }) => kind === 'inbound' && !r.read_at)
+    .map(({ r }) => r.id as string);
   if (unread.length > 0) {
     c.executionCtx.waitUntil(
       c.env.DB.prepare(
@@ -745,7 +755,11 @@ async function getConversation(c: AppCtx): Promise<Response> {
     data: {
       seed,
       message_count: entries.length,
-      capped: outbound.length >= CONVERSATION_CAP || inbound.length >= CONVERSATION_CAP,
+      // More exist when either table filled its window, or the merge cut some.
+      capped:
+        outbound.length >= CONVERSATION_CAP ||
+        inbound.length >= CONVERSATION_CAP ||
+        outbound.length + inbound.length > CONVERSATION_CAP,
       messages: entries,
     },
   });

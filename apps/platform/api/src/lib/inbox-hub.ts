@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import type { Bindings } from '../types';
 
 /**
  * Live inbox updates. One object per instance (name "inbox"): every open
@@ -10,7 +11,14 @@ import { DurableObject } from 'cloudflare:workers';
  * The event shape is `InboxLiveEvent` in @postey/shared; the dashboard only
  * uses it to invalidate its inbox queries, never as data.
  */
-export class InboxHub extends DurableObject {
+export class InboxHub extends DurableObject<Bindings> {
+  constructor(ctx: DurableObjectState, env: Bindings) {
+    super(ctx, env);
+    // Keep-alive pings are answered by the runtime without waking the
+    // object, so an idle open tab costs nothing between real events.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
@@ -42,6 +50,7 @@ export class InboxHub extends DurableObject {
     return new Response('Not found', { status: 404 });
   }
 
+  // Fallback only: 'ping' is auto-answered (see the constructor).
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
     if (message === 'ping') socket.send('pong');
   }

@@ -26,6 +26,8 @@ import { domainsRoute } from './routes/domains';
 import { messagesRoute } from './routes/messages';
 import { inboxRoute } from './routes/inbox';
 import { runBackup } from './lib/backup';
+import { pruneHistory } from './lib/retention';
+import { resumeInboxPurges } from './lib/inbox-purge';
 
 export { InboxHub } from './lib/inbox-hub';
 
@@ -204,11 +206,17 @@ export default {
   fetch: app.fetch,
   /* Nightly backup (cron set by the wizard; see lib/backup.ts). */
   scheduled(_event: ScheduledEvent, env: Bindings, ctx: ExecutionContext): void {
+    // Pruning waits for the backup, so each night's backup still has the
+    // rows that are about to go.
     ctx.waitUntil(
       runBackup(env)
         .then((s) => console.log(`backup ${s.date}: ${JSON.stringify(s.rows)}`))
         .catch((err) => console.error('backup failed:', err))
+        .then(() => pruneHistory(env))
+        .then((p) => console.log(`pruned ${p.events} events, ${p.deliveries} webhook deliveries`))
+        .catch((err) => console.error('pruning failed:', err))
     );
+    ctx.waitUntil(resumeInboxPurges(env).catch((err) => console.error('inbox purge failed:', err)));
     ctx.waitUntil(sweepAuth(env).catch((err) => console.error('auth sweep failed:', err)));
   },
 };

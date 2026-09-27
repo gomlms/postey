@@ -19,6 +19,13 @@ ships separately and is not listed here.
 
 ### Changed
 
+- The email log's status counts and the Overview's 7-day breakdown, both refreshed every 30 seconds, are answered from a new index instead of reading every email in the date range. Opening a webhook's delivery history and deleting a webhook no longer scan the whole delivery log. The update applies the indexes automatically.
+- Opening a long conversation (in the Inbox, the API or over MCP) reads at most 50 message bodies instead of up to 100, and shows the newest 50 messages across both directions without gaps.
+- Removing an inbox address, turning receiving off or deleting a domain stops new mail for it immediately, then deletes stored mail in bounded batches, so a large inbox no longer makes the request fail. Anything left is finished overnight and doesn't show in All mail meanwhile.
+- Old history is pruned nightly after the backup: event timelines on emails older than 90 days and webhook delivery history older than 30 days. The emails themselves are kept.
+- The email log no longer drops the pages you've loaded and reloads every 5 minutes.
+- The live inbox connection sends a small keep-alive that the server answers without waking up, so a dropped connection is noticed and reconnected instead of silently stopping updates.
+
 - Webhook requests carry `Postey-Timestamp` and `Postey-Signature-V2`, an HMAC-SHA256 of the timestamp and the body. Verify it and reject timestamps older than 5 minutes, and a captured request can't be replayed later. `Postey-Signature` (body only) is still sent, so existing receivers keep working; the verification snippets on the Webhooks page use the new header.
 - Template variables are HTML-escaped in the HTML part, so a value like a user's name can't inject links or markup into mail from your domain. Use `{{{name}}}` (triple braces) where a variable holds HTML you trust. Subject and text are unchanged.
 

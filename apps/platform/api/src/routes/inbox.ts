@@ -183,8 +183,12 @@ const THREAD_SCAN = 300;
 // SQLite can't serve from idx_inbox_messages_address.
 const THREAD_COLS = `m.id, COALESCE(m.thread_id, m.id) AS root_id, m.address_id, m.from_email,
   m.from_name, m.to_email, m.subject, m.snippet, m.reply_to_message_id, m.read_at, m.created_at`;
+// Mail of a removed address can outlive it briefly (large purges finish
+// nightly): the EXISTS keeps it out of All mail. A primary-key lookup per row.
 const THREAD_LIST_ALL = `SELECT ${THREAD_COLS} FROM inbox_messages m
-  WHERE m.created_at < ? ORDER BY m.created_at DESC LIMIT ?`;
+  WHERE m.created_at < ?
+    AND EXISTS (SELECT 1 FROM inbox_addresses a WHERE a.id = m.address_id)
+  ORDER BY m.created_at DESC LIMIT ?`;
 const THREAD_LIST_ADDRESS = `SELECT ${THREAD_COLS} FROM inbox_messages m
   WHERE m.address_id = ? AND m.created_at < ? ORDER BY m.created_at DESC LIMIT ?`;
 
@@ -402,26 +406,35 @@ app.get('/inbox/conversations/:id', async (c) => {
 
   if (outbound.length + inbound.length === 0) return c.json({ error: 'Not found' }, 404);
 
-  const entries = await Promise.all([
-    ...outbound.map(async (r) => {
-      const body = await loadBody(r.body_r2_key as string | null);
-      return {
-        kind: 'outbound' as const,
-        id: r.id as string,
-        from: r.from_email as string,
-        to: JSON.parse((r.to_json as string) ?? '[]') as string[],
-        subject: r.subject as string,
-        status: r.status as string,
-        text: body.text,
-        html: body.html,
-        attachments: (body.attachments ?? []).map(({ key: _k, ...meta }, index) => ({
-          index,
-          ...meta,
-        })),
-        created_at: r.created_at as number,
-      };
-    }),
-    ...inbound.map(async (r) => {
+  /* The newest 50 messages across BOTH directions, bodies loaded for those
+   * only: windowing each table separately left gaps in the merged thread
+   * and cost up to 100 R2 reads. */
+  const newest = [
+    ...outbound.map((r) => ({ kind: 'outbound' as const, r })),
+    ...inbound.map((r) => ({ kind: 'inbound' as const, r })),
+  ]
+    .sort((x, y) => Number(y.r.created_at) - Number(x.r.created_at))
+    .slice(0, 50);
+  const entries = await Promise.all(
+    newest.map(async ({ kind, r }) => {
+      if (kind === 'outbound') {
+        const body = await loadBody(r.body_r2_key as string | null);
+        return {
+          kind: 'outbound' as const,
+          id: r.id as string,
+          from: r.from_email as string,
+          to: JSON.parse((r.to_json as string) ?? '[]') as string[],
+          subject: r.subject as string,
+          status: r.status as string,
+          text: body.text,
+          html: body.html,
+          attachments: (body.attachments ?? []).map(({ key: _k, ...meta }, index) => ({
+            index,
+            ...meta,
+          })),
+          created_at: r.created_at as number,
+        };
+      }
       const body = await loadBody(r.body_r2_key as string | null);
       return {
         kind: 'inbound' as const,
@@ -441,8 +454,8 @@ app.get('/inbox/conversations/:id', async (c) => {
         read_at: r.read_at as number | null,
         created_at: r.created_at as number,
       };
-    }),
-  ]);
+    })
+  );
   entries.sort((a, b) => Number(a.created_at) - Number(b.created_at));
 
   /* Which inbox address is "our side", and who is the counterpart? */
@@ -464,7 +477,9 @@ app.get('/inbox/conversations/:id', async (c) => {
 
   // ?peek=1: shown without the reader choosing it (the Inbox opens the
   // newest conversation by itself) - don't mark it read.
-  const unread = inbound.filter((r) => !r.read_at).map((r) => r.id as string);
+  const unread = newest
+    .filter(({ kind, r }) => kind === 'inbound' && !r.read_at)
+    .map(({ r }) => r.id as string);
   if (unread.length > 0 && c.req.query('peek') !== '1') {
     await c.env.DB.prepare(
       `UPDATE inbox_messages SET read_at = ? WHERE id IN (${unread.map(() => '?').join(', ')}) AND read_at IS NULL`

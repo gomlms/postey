@@ -22,6 +22,10 @@ export function useInboxLive(enabled: boolean): void {
     let delay = 1000;
     let stopped = false;
     let failedOpens = 0;
+    /* A keep-alive every 45 s: the hub answers 'ping' without waking
+     * (setWebSocketAutoResponse), and a dead connection surfaces as a close
+     * instead of a tab that silently stops updating. */
+    let heartbeat: number | undefined;
 
     const connect = (): void => {
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -31,6 +35,10 @@ export function useInboxLive(enabled: boolean): void {
         opened = true;
         failedOpens = 0;
         delay = 1000;
+        window.clearInterval(heartbeat);
+        heartbeat = window.setInterval(() => {
+          if (socket?.readyState === WebSocket.OPEN) socket.send('ping');
+        }, 45_000);
       };
       socket.onmessage = (e) => {
         let event: { type?: string } | null = null;
@@ -47,6 +55,7 @@ export function useInboxLive(enabled: boolean): void {
       };
       socket.onclose = (ev) => {
         socket = null;
+        window.clearInterval(heartbeat);
         // 1008 (policy) and 1003 are how a missing or rejected upgrade
         // surfaces; do not hammer an instance that cannot serve us.
         if (stopped || ev.code === 1008 || ev.code === 1003) return;
@@ -63,6 +72,7 @@ export function useInboxLive(enabled: boolean): void {
     return () => {
       stopped = true;
       window.clearTimeout(timer);
+      window.clearInterval(heartbeat);
       socket?.close();
     };
   }, [enabled, qc]);

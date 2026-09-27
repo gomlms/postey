@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import { api, fmtTime } from '@/lib/api';
 import { Badge, Dropdown, Empty, PageHeader, Table } from '@/lib/ui';
@@ -39,9 +39,11 @@ const DATE_OPTIONS: { value: DateKey; label: string }[] = [
   { value: 'all', label: 'All time' },
 ];
 
-/** Rounded to 5 minutes so react-query keys stay stable across renders. */
+/** The window's start, computed once when the filter is picked (see the
+ *  useMemo below): it's a lower bound, so new mail still shows, and the
+ *  query keys - and the pages already loaded - stay put. */
 function afterOf(key: DateKey): number {
-  const now = Math.floor(Date.now() / 300_000) * 300_000;
+  const now = Date.now();
   if (key === 'today') return new Date().setHours(0, 0, 0, 0);
   if (key === '7d') return now - 7 * 86_400_000;
   if (key === '30d') return now - 30 * 86_400_000;
@@ -86,7 +88,7 @@ function EmailsPage(): ReactElement {
     return () => window.clearTimeout(t);
   }, [q]);
 
-  const after = afterOf(dateKey);
+  const after = useMemo(() => afterOf(dateKey), [dateKey]);
   const filterParams = useMemo(() => {
     const p = new URLSearchParams();
     if (after > 0) p.set('after', String(after));
@@ -108,6 +110,7 @@ function EmailsPage(): ReactElement {
     queryKey: ['msg-counts', filterParams.toString()],
     queryFn: () => api.get<Record<string, number>>(`/api/messages/status-counts?${filterParams}`),
     refetchInterval: 30_000,
+    placeholderData: keepPreviousData,
   });
 
   const messages = useInfiniteQuery({
