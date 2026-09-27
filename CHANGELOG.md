@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.53 - 2026-09-27
+
 ### Changed
 
 - The Inbox list is easier to scan. Filter tabs show All, Unread or Your turn, with counts. Conversations are grouped by day. Each row shows who wrote, a your turn / waiting / sent label, how many messages the thread has, and (in All mail) which address it came in on.
