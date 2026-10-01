@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.55 - 2026-10-01
+
 ### Fixed
 
 - The sign-in page no longer reloads itself in a loop when you're signed out, which made signing in impossible in 0.0.54.
