@@ -196,17 +196,21 @@ function RootLayout(): ReactElement {
   const [navOpen, setNavOpen] = useState(false);
   useEffect(() => setNavOpen(false), [path, search.addr]);
   useEscapeLayer(navOpen, () => setNavOpen(false));
+  // The sign-in page renders without the shell: no session queries there,
+  // or their 401 would send it back to /login, forever.
+  const signedInPage = path !== '/login';
   const me = useQuery({
     queryKey: ['me'],
     queryFn: () => api.get<{ email: string }>('/api/me'),
+    enabled: signedInPage,
     retry: false,
   });
   // Only a missing or expired session means signing in again; any other
   // failure (a 500, the network) keeps you here with a way to retry.
   const needsSignIn = me.error instanceof ApiError && me.error.status === 401;
   useEffect(() => {
-    if (needsSignIn) window.location.assign(loginUrl());
-  }, [needsSignIn]);
+    if (needsSignIn && signedInPage) window.location.assign(loginUrl());
+  }, [needsSignIn, signedInPage]);
   // Feeds the count badges: cheap scalar counts over small tables, not the
   // overview payload (which scans messages). Invalidated by the pages that
   // mutate the counted objects.
@@ -214,12 +218,14 @@ function RootLayout(): ReactElement {
     queryKey: ['counts'],
     queryFn: () =>
       api.get<{ domains: number; suppressions: number; webhooks: number }>('/api/counts'),
+    enabled: signedInPage,
     staleTime: 60_000,
     retry: false,
   });
   const addresses = useQuery({
     queryKey: ['inbox-addresses'],
     queryFn: () => api.get<InboxAddressRow[]>('/api/inbox/addresses'),
+    enabled: signedInPage,
     staleTime: 30_000,
     retry: false,
   });
