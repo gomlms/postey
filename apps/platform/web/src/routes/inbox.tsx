@@ -198,9 +198,9 @@ function ConversationRow({
           {sent ? (
             <span className={`${pill} bg-ok-soft text-ok`}>sent</span>
           ) : isYourTurn(m) ? (
-            <span className={`${pill} bg-warn-soft text-warn`}>your turn</span>
+            <span className={`${pill} bg-warn-soft text-warn`}>awaiting reply</span>
           ) : (
-            <span className={`${pill} bg-ok-soft text-ok`}>waiting</span>
+            <span className={`${pill} bg-ok-soft text-ok`}>waiting on them</span>
           )}
           {m.thread_count > 1 && (
             <span className={`${pill} bg-paper-deep font-medium text-ink-soft tabular-nums`}>
@@ -397,7 +397,7 @@ function InboxPage(): ReactElement {
           <div className="mt-2.5 flex gap-0.5">
             {filterTab('all', 'All')}
             {filterTab('unread', 'Unread', counts.unread)}
-            {filterTab('turn', 'Your turn', counts.turn)}
+            {filterTab('turn', 'Awaiting reply', counts.turn)}
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -1369,7 +1369,7 @@ function ConversationView({
                   last.kind === 'inbound' ? 'bg-warn-soft text-warn' : 'bg-ok-soft text-ok'
                 }`}
               >
-                {last.kind === 'inbound' ? 'your turn' : 'waiting on them'}
+                {last.kind === 'inbound' ? 'awaiting reply' : 'waiting on them'}
               </span>
             )}
           </div>
