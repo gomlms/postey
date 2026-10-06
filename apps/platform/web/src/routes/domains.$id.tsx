@@ -457,7 +457,7 @@ function buildSteps({ d, detail, cf, me, addresses, retry, test }: StepInput): S
       key: 'sending',
       lane: 'Sending',
       state: isRefused || stopped(d) ? 'warn' : 'now',
-      title: `Onboard ${d.name} to Email Sending`,
+      title: `Add ${d.name} to Email Sending`,
       status: isRefused
         ? 'Test send refused'
         : dkim
@@ -472,9 +472,8 @@ function buildSteps({ d, detail, cf, me, addresses, retry, test }: StepInput): S
         <>
           {stopped(d) && !dkim && (
             <Alert>
-              Sending was on until Cloudflare refused a send from {d.name}: it is no longer
-              onboarded to Email Sending in this account. Onboard it again and Postey turns sending
-              back on by itself.
+              Sending was on until Cloudflare refused a send from {d.name}: it's no longer in Email
+              Sending for this account. Add it again and Postey turns sending back on by itself.
             </Alert>
           )}
           {!dkim && (
@@ -519,7 +518,7 @@ function buildSteps({ d, detail, cf, me, addresses, retry, test }: StepInput): S
                 The records exist, but this instance's Cloudflare account couldn't send from{' '}
                 {d.name}
                 {d.verify?.error ? ` (${d.verify.error})` : ''}. It's most likely onboarded in a
-                different account. Onboard it in this one, then try again.
+                different account. Add it in this one, then try again.
               </Alert>
               <Button variant="ghost" onClick={retry.run} disabled={retry.busy}>
                 {retry.busy ? 'Sending…' : 'Try again'}
@@ -589,7 +588,7 @@ function buildSteps({ d, detail, cf, me, addresses, retry, test }: StepInput): S
                       </>,
                     ]}
                   />
-                  <Note>Not Onboard Domain for {d.name}: it only lists whole zones.</Note>
+                  <Note>Don't use Onboard Domain for {d.name}: it only lists whole zones.</Note>
                   <ExternalLink href={cf.zone(d.zone_id, 'settings')}>
                     Open {d.zone_id ? `${zone} settings` : 'Email Routing'}
                   </ExternalLink>

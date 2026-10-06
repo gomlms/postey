@@ -46,11 +46,11 @@ export const TEST_WAIT_MS = 120_000;
 
 export type LaneTone = 'on' | 'you' | 'checking' | 'bad' | 'off';
 
+/** Where one capability stands, in words a first-time user reads right:
+ *  On, Off, Needs setup, Checking…, Not working, Archived. */
 export interface Lane {
   tone: LaneTone;
   label: string;
-  /** What is happening or what to do next, for the list. */
-  hint?: string;
 }
 
 export const refused = (d: DomainRow): boolean =>
@@ -63,13 +63,9 @@ export const stopped = (d: DomainRow): boolean => d.status === 'pending' && d.on
 export function sendingLane(d: DomainRow): Lane {
   if (d.status === 'archived') return { tone: 'off', label: 'Archived' };
   if (d.status === 'active') return { tone: 'on', label: 'On' };
-  if (refused(d))
-    return { tone: 'bad', label: 'Needs attention', hint: 'Cloudflare refused a test send' };
-  if (d.dns_ready)
-    return { tone: 'checking', label: 'Checking', hint: 'DKIM found · sending a test email' };
-  if (stopped(d))
-    return { tone: 'bad', label: 'Stopped', hint: 'Cloudflare stopped accepting its sends' };
-  return { tone: 'you', label: 'Your turn', hint: 'Onboard in Email Sending' };
+  if (refused(d) || (stopped(d) && !d.dns_ready)) return { tone: 'bad', label: 'Not working' };
+  if (d.dns_ready) return { tone: 'checking', label: 'Checking…' };
+  return { tone: 'you', label: 'Needs setup' };
 }
 
 /** A receiving test email is on its way right now. */
@@ -82,18 +78,38 @@ export const testInFlight = (d: DomainRow): boolean =>
 export function receivingLane(d: DomainRow): Lane {
   const r = d.receiving;
   if (r.state === 'off') return { tone: 'off', label: 'Off' };
-  const count = `${d.address_count} address${d.address_count === 1 ? '' : 'es'}`;
-  if (r.state === 'on') {
-    return r.test_missing
-      ? { tone: 'bad', label: 'Needs attention', hint: "The last test email didn't arrive" }
-      : { tone: 'on', label: 'On', hint: count };
-  }
-  if (r.mx !== true) return { tone: 'you', label: 'Your turn', hint: 'Turn on Email Routing' };
-  if (r.test_missing)
-    return { tone: 'bad', label: 'Needs attention', hint: "The test email didn't arrive" };
-  if (testInFlight(d))
-    return { tone: 'checking', label: 'Checking', hint: 'Test email on its way' };
-  return { tone: 'you', label: 'Your turn', hint: 'Point the catch-all at Postey' };
+  if (r.test_missing) return { tone: 'bad', label: 'Not working' };
+  if (r.state === 'on')
+    return {
+      tone: 'on',
+      label: `On · ${d.address_count} address${d.address_count === 1 ? '' : 'es'}`,
+    };
+  if (r.mx === true && testInFlight(d)) return { tone: 'checking', label: 'Checking…' };
+  return { tone: 'you', label: 'Needs setup' };
+}
+
+/**
+ * The one thing to do next for a domain, for the list: what is broken
+ * first, then how much setup is left. Null when nothing needs you.
+ */
+export function nextStep(d: DomainRow): { bad: boolean; text: string } | null {
+  if (d.status === 'archived') return null;
+  if (refused(d))
+    return { bad: true, text: "Cloudflare won't send from it · check which account it's in" };
+  if (stopped(d) && !d.dns_ready)
+    return { bad: true, text: 'Sending stopped · add it to Email Sending in Cloudflare again' };
+  if (d.receiving.test_missing)
+    return { bad: true, text: "Mail isn't reaching Postey · check Cloudflare" };
+  const r = d.receiving;
+  const left = [
+    d.status === 'pending' && !d.dns_ready && 'add it to Email Sending in Cloudflare',
+    r.state === 'setup' && r.mx !== true && 'turn on Email Routing in Cloudflare',
+    r.state === 'setup' && !testInFlight(d) && 'send its mail to Postey in Cloudflare',
+  ].filter((s): s is string => Boolean(s));
+  if (left.length > 1)
+    return { bad: false, text: `Finish setup in Cloudflare · ${left.length} steps` };
+  if (left.length === 1) return { bad: false, text: `One step left: ${left[0]}` };
+  return null;
 }
 
 const CHIP: Record<LaneTone, { chip: string; dot: string }> = {
@@ -114,6 +130,27 @@ export function LaneChip({ lane }: { lane: Lane }): ReactElement {
       className={`inline-flex w-fit items-center gap-1.5 whitespace-nowrap rounded-full py-[3px] pl-2 pr-2.5 text-[11.5px] font-semibold ${t.chip}`}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${t.dot}`} />
+      {lane.label}
+    </span>
+  );
+}
+
+/** A lane as a dot and its word, quieter than the chip, for table cells. */
+export function LaneStatus({ lane }: { lane: Lane }): ReactElement {
+  const t = CHIP[lane.tone];
+  return (
+    <span
+      className={`inline-flex items-center gap-2 whitespace-nowrap text-[12.5px] ${
+        lane.tone === 'bad'
+          ? 'font-semibold text-bad'
+          : lane.tone === 'you'
+            ? 'font-semibold text-warn'
+            : lane.tone === 'on'
+              ? 'text-ink'
+              : 'text-ink-soft'
+      }`}
+    >
+      <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${t.dot}`} />
       {lane.label}
     </span>
   );
