@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.58 - 2026-10-06
+
 ### Changed
 
 - The Domains list is quieter: each domain shows Sending and Receiving as plain words (On, Off, Needs setup, Checking…, Not working), and only a domain that needs something gets a second line saying what to do, like "One step left: send its mail to Postey in Cloudflare". Archive, unarchive and delete moved to the domain's own page, and the list filters are now Active and Archived.
