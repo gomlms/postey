@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement, type FormEvent } from 'react';
 import { createFileRoute, Link, redirect, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { RefreshCw } from 'lucide-react';
 import { api, fmtTime, fmtWhen } from '@/lib/api';
 import {
   DomainActions,
@@ -199,7 +200,25 @@ function DomainsPage(): ReactElement {
       <PageHeader
         title="Domains"
         sub="Every domain can send. Any domain can also receive into the inbox."
-        action={<Button onClick={() => setAdding(true)}>Add domain</Button>}
+        action={
+          <>
+            {/* Refetching with ?advance=1 also re-runs the DNS checks now. */}
+            <Button
+              variant="ghost"
+              onClick={() => void domains.refetch()}
+              disabled={domains.isFetching}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <RefreshCw
+                  aria-hidden
+                  className={`h-3.5 w-3.5 ${domains.isFetching ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                />
+                {domains.isFetching ? 'Refreshing…' : 'Refresh'}
+              </span>
+            </Button>
+            <Button onClick={() => setAdding(true)}>Add domain</Button>
+          </>
+        }
       />
 
       <div className="flex flex-wrap items-center gap-1.5">

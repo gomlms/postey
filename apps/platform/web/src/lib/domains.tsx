@@ -8,7 +8,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { InstanceConfig } from '@/lib/instance';
-import { Button, ConfirmDialog, ErrorNote, useCopy } from '@/lib/ui';
+import { Button, ConfirmDialog, ErrorNote, Segmented, useCopy } from '@/lib/ui';
 
 export interface DomainRow {
   id: string;
@@ -213,7 +213,7 @@ export function Command({ text }: { text: string }): ReactElement {
   const { copied, copy } = useCopy();
   return (
     <span className="flex w-full min-w-0 items-center gap-2 rounded-[9px] bg-ink-deep py-1 pl-3 pr-1 font-mono text-[10.5px] text-cream">
-      <span className="min-w-0 overflow-x-auto whitespace-nowrap py-0.5">{text}</span>
+      <span className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap py-0.5">{text}</span>
       <button
         type="button"
         onClick={() => {
@@ -277,7 +277,7 @@ function setVia(next: Via): void {
   viaListeners.forEach((l) => l());
 }
 
-function useVia(): Via {
+export function useVia(): Via {
   return useSyncExternalStore(
     (l) => {
       viaListeners.add(l);
@@ -294,53 +294,27 @@ export const WRANGLER = 'npx wrangler@latest';
 /** JSON for a `cf` flag, single-quoted for the shell. */
 export const json = (v: unknown): string => `'${JSON.stringify(v)}'`;
 
-/**
- * One step, two ways. `dashboard` is the click path, `terminal` the
- * commands; `login` names the CLI whose sign-in line heads the commands.
- */
+/** The page's Dashboard / Terminal switch. */
+export function ViaSwitch(): ReactElement {
+  const current = useVia();
+  return (
+    <Segmented
+      options={['Dashboard', 'Terminal'] as const}
+      value={current === 'terminal' ? 'Terminal' : 'Dashboard'}
+      onChange={(v) => setVia(v === 'Terminal' ? 'terminal' : 'dashboard')}
+    />
+  );
+}
+
+/** Shows `terminal` when the page is switched to Terminal, else `dashboard`. */
 export function Ways({
   dashboard,
   terminal,
-  login = CF,
 }: {
   dashboard: ReactNode;
   terminal: ReactNode;
-  login?: string;
 }): ReactElement {
-  const current = useVia();
-  const tab = (v: Via, text: string): ReactElement => (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={current === v}
-      onClick={() => setVia(v)}
-      className={`rounded-[7px] px-2.5 py-0.5 text-[11px] font-semibold transition ${
-        current === v ? 'bg-card text-ink shadow-sm' : 'text-ink-soft hover:text-ink'
-      }`}
-    >
-      {text}
-    </button>
-  );
-  return (
-    <div className="grid w-full justify-items-start gap-2">
-      <span role="tablist" className="inline-flex rounded-[9px] bg-paper-deep p-0.5">
-        {tab('dashboard', 'Dashboard')}
-        {tab('terminal', 'Terminal')}
-      </span>
-      {current === 'dashboard' ? (
-        dashboard
-      ) : (
-        <>
-          <span className="text-[11.5px] text-ink-soft">
-            First time? Sign in with{' '}
-            <Val>{login === CF ? `${CF} auth login` : `${login} login`}</Val>
-            {login === CF && ' · cf is in beta'}
-          </span>
-          {terminal}
-        </>
-      )}
-    </div>
-  );
+  return <>{useVia() === 'terminal' ? terminal : dashboard}</>;
 }
 
 export const Caution = ({ children }: { children: ReactNode }): ReactElement => (

@@ -6,6 +6,14 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Added
+
+- A Refresh button on the Domains list re-runs every domain's checks right away.
+
+### Changed
+
+- A domain's page is one column now. Everything left to do in Cloudflare, for sending and receiving alike, is a single checklist with each step's status on its row; only the step that needs you is open. One Dashboard / Terminal switch covers the whole page, and what already works is listed below the checklist.
+
 ## 0.0.56 - 2026-10-06
 
 ### Added
