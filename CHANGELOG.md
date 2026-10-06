@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.57 - 2026-10-06
+
 ### Added
 
 - A Refresh button on the Domains list re-runs every domain's checks right away.
