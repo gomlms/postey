@@ -3,7 +3,7 @@
  * capability (Sending, Receiving) stands, Cloudflare deep links, and the
  * archive / unarchive / delete actions with their confirmations.
  */
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -244,6 +244,102 @@ export function Alternative({
       </summary>
       <div className="grid gap-2">{children}</div>
     </details>
+  );
+}
+
+/* ── dashboard or terminal ───────────────────────────────────────────
+ * Every Cloudflare step can be done by clicking through the dashboard or by
+ * pasting a command. The choice is one per browser, shared by every step
+ * on the page, so picking Terminal once shows commands everywhere. */
+
+export type Via = 'dashboard' | 'terminal';
+
+const VIA_KEY = 'postey.setup-via';
+const viaListeners = new Set<() => void>();
+
+function readVia(): Via {
+  try {
+    return localStorage.getItem(VIA_KEY) === 'terminal' ? 'terminal' : 'dashboard';
+  } catch {
+    return 'dashboard';
+  }
+}
+
+let via: Via = readVia();
+
+function setVia(next: Via): void {
+  via = next;
+  try {
+    localStorage.setItem(VIA_KEY, next);
+  } catch {
+    // Private windows: the choice lasts until reload.
+  }
+  viaListeners.forEach((l) => l());
+}
+
+function useVia(): Via {
+  return useSyncExternalStore(
+    (l) => {
+      viaListeners.add(l);
+      return () => viaListeners.delete(l);
+    },
+    () => via
+  );
+}
+
+/** `cf` (Cloudflare's CLI, in beta) covers every step but delivery tracking. */
+export const CF = 'npx cf@latest';
+export const WRANGLER = 'npx wrangler@latest';
+
+/** JSON for a `cf` flag, single-quoted for the shell. */
+export const json = (v: unknown): string => `'${JSON.stringify(v)}'`;
+
+/**
+ * One step, two ways. `dashboard` is the click path, `terminal` the
+ * commands; `login` names the CLI whose sign-in line heads the commands.
+ */
+export function Ways({
+  dashboard,
+  terminal,
+  login = CF,
+}: {
+  dashboard: ReactNode;
+  terminal: ReactNode;
+  login?: string;
+}): ReactElement {
+  const current = useVia();
+  const tab = (v: Via, text: string): ReactElement => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={current === v}
+      onClick={() => setVia(v)}
+      className={`rounded-[7px] px-2.5 py-0.5 text-[11px] font-semibold transition ${
+        current === v ? 'bg-card text-ink shadow-sm' : 'text-ink-soft hover:text-ink'
+      }`}
+    >
+      {text}
+    </button>
+  );
+  return (
+    <div className="grid w-full justify-items-start gap-2">
+      <span role="tablist" className="inline-flex rounded-[9px] bg-paper-deep p-0.5">
+        {tab('dashboard', 'Dashboard')}
+        {tab('terminal', 'Terminal')}
+      </span>
+      {current === 'dashboard' ? (
+        dashboard
+      ) : (
+        <>
+          <span className="text-[11.5px] text-ink-soft">
+            First time? Sign in with{' '}
+            <Val>{login === CF ? `${CF} auth login` : `${login} login`}</Val>
+            {login === CF && ' · cf is in beta'}
+          </span>
+          {terminal}
+        </>
+      )}
+    </div>
   );
 }
 

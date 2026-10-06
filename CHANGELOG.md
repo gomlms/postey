@@ -6,6 +6,10 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Added
+
+- Every Cloudflare step on a domain's page now has a Dashboard / Terminal switch. Terminal shows ready-to-copy commands for Cloudflare's new `cf` CLI (in beta), including steps that had no command before: Email Routing on a subdomain, pointing the catch-all at Postey, and per-address routing rules. Delivery tracking still uses wrangler. Your choice is remembered in this browser.
+
 ## 0.0.55 - 2026-10-01
 
 ### Fixed

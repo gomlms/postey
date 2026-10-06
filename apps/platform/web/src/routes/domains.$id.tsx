@@ -9,6 +9,7 @@ import {
   Caution,
   Clicks,
   cloudflare,
+  CF,
   Command,
   DomainActions,
   ExternalLink,
@@ -19,8 +20,11 @@ import {
   refused,
   sendingLane,
   Ui,
+  json,
   Val,
+  Ways,
   WorkerName,
+  WRANGLER,
   type CfLinks,
   type DomainRow,
 } from '@/lib/domains';
@@ -254,31 +258,43 @@ function DeliveryTracking({ d, cf }: { d: DomainRow; cf: CfLinks }): ReactElemen
       ) : (
         <>
           <span>Without it, email from {d.name} shows "sent" and never delivered or bounced.</span>
-          <Clicks
-            items={[
+          <Ways
+            login={WRANGLER}
+            dashboard={
               <>
-                <Ui>Queues</Ui> › <Val>{cf.queue ?? '…-events-queue'}</Val> › <Ui>Subscriptions</Ui>{' '}
-                › <Ui>Subscribe to events</Ui>
-              </>,
+                <Clicks
+                  items={[
+                    <>
+                      <Ui>Queues</Ui> › <Val>{cf.queue ?? '…-events-queue'}</Val> ›{' '}
+                      <Ui>Subscriptions</Ui> › <Ui>Subscribe to events</Ui>
+                    </>,
+                    <>
+                      <Ui>Name</Ui>: anything, like <Val>postey-{d.name.replace(/\./g, '-')}</Val>
+                    </>,
+                    <>
+                      <Ui>Source</Ui>: <Val>Email Service</Val> · <Ui>Email Service</Ui>:{' '}
+                      <Val>{d.name}</Val>
+                    </>,
+                    <>
+                      <Ui>Events</Ui>: select all six › <Ui>Create</Ui>
+                    </>,
+                  ]}
+                />
+                <ExternalLink href={cf.queues}>Open Queues</ExternalLink>
+              </>
+            }
+            terminal={
               <>
-                <Ui>Name</Ui>: anything, like <Val>postey-{d.name.replace(/\./g, '-')}</Val>
-              </>,
-              <>
-                <Ui>Source</Ui>: <Val>Email Service</Val> · <Ui>Email Service</Ui>:{' '}
-                <Val>{d.name}</Val>
-              </>,
-              <>
-                <Ui>Events</Ui>: select all six › <Ui>Create</Ui>
-              </>,
-            ]}
+                <Command
+                  text={`${WRANGLER} queues subscription create ${cf.queue ?? '<instance>-events-queue'} --source email.sending --zone-id ${d.zone_id ?? '<zone id>'} --domain ${d.name} --events ${EVENTS.join(',')}`}
+                />
+                <span className="text-[11.5px] text-ink-soft">
+                  This one uses wrangler: cf can't subscribe a queue to Email Service events yet.
+                  {!d.zone_id && " The zone ID is on the zone's Overview page in Cloudflare."}
+                </span>
+              </>
+            }
           />
-          <ExternalLink href={cf.queues}>Open Queues</ExternalLink>
-          <Alternative label="Or in a terminal">
-            <Command
-              text={`npx wrangler@latest queues subscription create ${cf.queue ?? '<instance>-events-queue'} --source email.sending --zone-id ${d.zone_id ?? '<zone id>'} --domain ${d.name} --events ${EVENTS.join(',')}`}
-            />
-            {!d.zone_id && <span>The zone ID is on the zone's Overview page in Cloudflare.</span>}
-          </Alternative>
         </>
       )}
     </Step>
@@ -417,32 +433,40 @@ function SendingCard({
                   sending back on by itself.
                 </Alert>
               )}
-              <Clicks
-                items={[
+              <Ways
+                dashboard={
                   <>
-                    <Ui>Email Sending</Ui> › <Ui>+ Onboard Domain</Ui>
-                  </>,
-                  <>
-                    <Ui>Zone</Ui>: <Val>{zone}</Val>
-                  </>,
-                  label ? (
-                    <>
-                      <Ui>Subdomain</Ui>: <Val>{label}</Val>
-                    </>
-                  ) : (
-                    <>
-                      Leave <Ui>Subdomain</Ui> blank
-                    </>
-                  ),
-                  <>
-                    <Ui>Continue</Ui>, then <Ui>Verify and activate</Ui>
-                  </>,
-                ]}
+                    <Clicks
+                      items={[
+                        <>
+                          <Ui>Email Sending</Ui> › <Ui>+ Onboard Domain</Ui>
+                        </>,
+                        <>
+                          <Ui>Zone</Ui>: <Val>{zone}</Val>
+                        </>,
+                        label ? (
+                          <>
+                            <Ui>Subdomain</Ui>: <Val>{label}</Val>
+                          </>
+                        ) : (
+                          <>
+                            Leave <Ui>Subdomain</Ui> blank
+                          </>
+                        ),
+                        <>
+                          <Ui>Continue</Ui>, then <Ui>Verify and activate</Ui>
+                        </>,
+                      ]}
+                    />
+                    <ExternalLink href={cf.sendingOnboard}>Open Email Sending</ExternalLink>
+                  </>
+                }
+                terminal={
+                  <Command
+                    text={`${CF} email-sending subdomains create -z ${zone} --name ${d.name}`}
+                  />
+                }
               />
-              <ExternalLink href={cf.sendingOnboard}>Open Email Sending</ExternalLink>
-              <Alternative label="Or in a terminal">
-                <Command text={`npx wrangler@latest email sending enable ${d.name}`} />
-              </Alternative>
             </>
           )}
           {isRefused && (
@@ -614,6 +638,11 @@ function ReceivingCard({
   const active = d.status === 'active';
   const addresses = (all.data ?? []).filter((a) => a.domain_id === d.id);
   const first = `${addresses[0]?.local_part ?? 'postey-probe'}@${d.name}`;
+  const apexOff = sub && detail.zone !== null && !detail.zone.apex_routing;
+  const toWorker = json([{ type: 'worker', value: [cf.inbound ?? '<instance>-inbound'] }]);
+  const catchAllCmd = `${CF} email-routing rules catch-all update -z ${zone} --matchers ${json([{ type: 'all' }])} --actions ${toWorker} --enabled`;
+  const ruleCmd = (address: string): string =>
+    `${CF} email-routing rules create -z ${zone} --matchers ${json([{ type: 'literal', field: 'to', value: address }])} --actions ${toWorker}`;
 
   const addressList = (
     <span className="flex flex-wrap gap-1.5">
@@ -716,18 +745,28 @@ function ReceivingCard({
                 Check that {zone}'s catch-all (or the rule for that address) still sends to{' '}
                 <WorkerName name={cf.inbound} />.
               </Alert>
-              <span className="flex flex-wrap gap-2">
-                <ExternalLink href={cf.zone(d.zone_id, 'catch-all')}>
-                  Open {d.zone_id ? 'the catch-all rule' : 'Email Routing'}
-                </ExternalLink>
-                <Button
-                  variant="ghost"
-                  onClick={() => test.mutate()}
-                  disabled={test.isPending || !active}
-                >
-                  {test.isPending ? 'Sending…' : 'Send another'}
-                </Button>
-              </span>
+              <Ways
+                dashboard={
+                  <ExternalLink href={cf.zone(d.zone_id, 'catch-all')}>
+                    Open {d.zone_id ? 'the catch-all rule' : 'Email Routing'}
+                  </ExternalLink>
+                }
+                terminal={
+                  <>
+                    <span>See where the catch-all sends mail:</span>
+                    <Command text={`${CF} email-routing rules catch-all get -z ${zone}`} />
+                    <span>Point it back at Postey:</span>
+                    <Command text={catchAllCmd} />
+                  </>
+                }
+              />
+              <Button
+                variant="ghost"
+                onClick={() => test.mutate()}
+                disabled={test.isPending || !active}
+              >
+                {test.isPending ? 'Sending…' : 'Send another'}
+              </Button>
             </>
           ) : testInFlight(d) ? (
             <CheckLine state="live" right={`sent ${fmtWhen(r.test.sent_at)}`}>
@@ -789,57 +828,81 @@ function ReceivingCard({
           {!mx &&
             (sub ? (
               <>
-                <Clicks
-                  items={[
-                    <>
-                      <Ui>Email Routing</Ui> › <Val>{zone}</Val> › <Ui>Settings</Ui>
-                    </>,
-                    <>
-                      Under <Ui>Subdomains</Ui>, type <Val>{label}</Val> in the field before{' '}
-                      <Val>.{zone}</Val>
-                    </>,
-                    <Ui key="add">Add</Ui>,
-                  ]}
-                />
-                <Caution>
-                  Don't use Onboard Domain here. Email Routing's onboarding only lists whole zones
-                  and has no subdomain field.
-                </Caution>
-                {detail.zone && !detail.zone.apex_routing && (
+                {apexOff && (
                   <Caution>
-                    {zone} isn't on Email Routing yet, so its Settings has no Subdomains section.
-                    Onboard {zone} first (Email Routing › + Onboard Domain). That moves {zone}'s own
-                    MX records to Cloudflare, so if {zone} gets mail somewhere else today, check
-                    with whoever runs it first.
+                    {zone} isn't on Email Routing yet, so turn it on for {zone} first. That moves{' '}
+                    {zone}'s own MX records to Cloudflare, so if {zone} gets mail somewhere else
+                    today, check with whoever runs it first.
                   </Caution>
                 )}
-                <ExternalLink href={cf.zone(d.zone_id, 'settings')}>
-                  Open {d.zone_id ? `${zone} settings` : 'Email Routing'}
-                </ExternalLink>
+                <Ways
+                  dashboard={
+                    <>
+                      <Clicks
+                        items={[
+                          ...(apexOff
+                            ? [
+                                <>
+                                  <Ui>Email Routing</Ui> › <Ui>+ Onboard Domain</Ui> ›{' '}
+                                  <Val>{zone}</Val> › <Ui>Continue</Ui>, then{' '}
+                                  <Ui>Verify and activate</Ui>
+                                </>,
+                              ]
+                            : []),
+                          <>
+                            <Ui>Email Routing</Ui> › <Val>{zone}</Val> › <Ui>Settings</Ui>
+                          </>,
+                          <>
+                            Under <Ui>Subdomains</Ui>, type <Val>{label}</Val> in the field before{' '}
+                            <Val>.{zone}</Val>
+                          </>,
+                          <Ui key="add">Add</Ui>,
+                        ]}
+                      />
+                      <Caution>
+                        Don't use Onboard Domain for {d.name}. Email Routing's onboarding only lists
+                        whole zones and has no subdomain field.
+                      </Caution>
+                      <ExternalLink href={cf.zone(d.zone_id, 'settings')}>
+                        Open {d.zone_id ? `${zone} settings` : 'Email Routing'}
+                      </ExternalLink>
+                    </>
+                  }
+                  terminal={
+                    <>
+                      {apexOff && <Command text={`${CF} email-routing enable -z ${zone}`} />}
+                      <Command text={`${CF} email-routing enable -z ${zone} --name ${d.name}`} />
+                    </>
+                  }
+                />
               </>
             ) : (
               <>
-                <Clicks
-                  items={[
-                    <>
-                      <Ui>Email Routing</Ui> › <Ui>+ Onboard Domain</Ui>
-                    </>,
-                    <>
-                      <Ui>Zone</Ui>: <Val>{d.name}</Val>
-                    </>,
-                    <>
-                      <Ui>Continue</Ui>, then <Ui>Verify and activate</Ui>
-                    </>,
-                  ]}
-                />
                 <Caution>
                   This replaces {d.name}'s MX records. If {d.name} already receives mail somewhere
                   else, that mail moves to Cloudflare.
                 </Caution>
-                <ExternalLink href={cf.routingOnboard}>Open Email Routing</ExternalLink>
-                <Alternative label="Or in a terminal">
-                  <Command text={`npx wrangler@latest email routing enable ${d.name}`} />
-                </Alternative>
+                <Ways
+                  dashboard={
+                    <>
+                      <Clicks
+                        items={[
+                          <>
+                            <Ui>Email Routing</Ui> › <Ui>+ Onboard Domain</Ui>
+                          </>,
+                          <>
+                            <Ui>Zone</Ui>: <Val>{d.name}</Val>
+                          </>,
+                          <>
+                            <Ui>Continue</Ui>, then <Ui>Verify and activate</Ui>
+                          </>,
+                        ]}
+                      />
+                      <ExternalLink href={cf.routingOnboard}>Open Email Routing</ExternalLink>
+                    </>
+                  }
+                  terminal={<Command text={`${CF} email-routing enable -z ${d.name}`} />}
+                />
               </>
             ))}
           <Checks>
@@ -861,33 +924,40 @@ function ReceivingCard({
               to Drop or Send to an email, or points at another Worker.
             </Alert>
           )}
-          <Clicks
-            items={[
-              <>
-                <Ui>Email Routing</Ui> › <Val>{zone}</Val> › <Ui>Routing rules</Ui>
-              </>,
-              <>
-                <Ui>Catch-all</Ui> row › <Ui>⋯</Ui> › <Ui>Edit</Ui>
-              </>,
-              <>
-                <Ui>Action</Ui>: <Val>Send to a Worker</Val> · <Ui>Destination</Ui>:{' '}
-                <WorkerName name={cf.inbound} /> › <Ui>Save</Ui>
-              </>,
-              <>
-                Check the row's <Ui>Status</Ui> switch reads <Ui>Active</Ui>
-              </>,
-            ]}
-          />
           {sub && (
             <Caution>
               The catch-all covers every address in {zone}, so {zone}'s unmatched mail also comes
               here and is rejected. Explicit rules like hi@{zone} keep working.
             </Caution>
           )}
+          <Ways
+            dashboard={
+              <>
+                <Clicks
+                  items={[
+                    <>
+                      <Ui>Email Routing</Ui> › <Val>{zone}</Val> › <Ui>Routing rules</Ui>
+                    </>,
+                    <>
+                      <Ui>Catch-all</Ui> row › <Ui>⋯</Ui> › <Ui>Edit</Ui>
+                    </>,
+                    <>
+                      <Ui>Action</Ui>: <Val>Send to a Worker</Val> · <Ui>Destination</Ui>:{' '}
+                      <WorkerName name={cf.inbound} /> › <Ui>Save</Ui>
+                    </>,
+                    <>
+                      Check the row's <Ui>Status</Ui> switch reads <Ui>Active</Ui>
+                    </>,
+                  ]}
+                />
+                <ExternalLink href={cf.zone(d.zone_id, 'catch-all')}>
+                  Open {d.zone_id ? 'the catch-all rule' : 'Email Routing'}
+                </ExternalLink>
+              </>
+            }
+            terminal={<Command text={catchAllCmd} />}
+          />
           <span className="flex flex-wrap gap-2">
-            <ExternalLink href={cf.zone(d.zone_id, 'catch-all')}>
-              Open {d.zone_id ? 'the catch-all rule' : 'Email Routing'}
-            </ExternalLink>
             {active && mx && !testInFlight(d) && (
               <Button variant="ghost" onClick={() => test.mutate()} disabled={test.isPending}>
                 {test.isPending
@@ -899,26 +969,43 @@ function ReceivingCard({
             )}
           </span>
           <Alternative label="Already using the catch-all? Add a rule per address instead">
-            <Clicks
-              items={[
+            <Ways
+              dashboard={
                 <>
-                  <Ui>Routing rules</Ui> › <Ui>+ Create routing rule</Ui>
-                </>,
+                  <Clicks
+                    items={[
+                      <>
+                        <Ui>Routing rules</Ui> › <Ui>+ Create routing rule</Ui>
+                      </>,
+                      <>
+                        <Ui>Email pattern</Ui>: <Val>{addresses[0]?.local_part ?? 'support'}</Val> @{' '}
+                        <Val>{d.name}</Val>
+                      </>,
+                      <>
+                        <Ui>Action</Ui>: <Val>Send to a Worker</Val> · <Ui>Destination</Ui>:{' '}
+                        <WorkerName name={cf.inbound} /> › <Ui>Save</Ui>
+                      </>,
+                    ]}
+                  />
+                  <ExternalLink href={cf.zone(d.zone_id, 'new-rule')}>
+                    Create a routing rule
+                  </ExternalLink>
+                </>
+              }
+              terminal={
                 <>
-                  <Ui>Email pattern</Ui>: <Val>{addresses[0]?.local_part ?? 'support'}</Val> @{' '}
-                  <Val>{d.name}</Val>
-                </>,
-                <>
-                  <Ui>Action</Ui>: <Val>Send to a Worker</Val> · <Ui>Destination</Ui>:{' '}
-                  <WorkerName name={cf.inbound} /> › <Ui>Save</Ui>
-                </>,
-              ]}
+                  {(addresses.length ? addresses.map((a) => a.local_part) : ['support']).map(
+                    (lp) => (
+                      <Command key={lp} text={ruleCmd(`${lp}@${d.name}`)} />
+                    )
+                  )}
+                </>
+              }
             />
             <span>
-              Repeat for every address on this domain, including ones you add later. Postey's test
-              email goes to {first}, so this rule is enough to prove receiving.
+              One rule per address on this domain, including ones you add later. Postey's test email
+              goes to {first}, so that rule is enough to prove receiving.
             </span>
-            <ExternalLink href={cf.zone(d.zone_id, 'new-rule')}>Create a routing rule</ExternalLink>
           </Alternative>
           <Checks>
             <TestLine d={d} first={first} />
