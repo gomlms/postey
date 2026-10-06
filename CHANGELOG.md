@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.59 - 2026-10-06
+
 ### Changed
 
 - The inbox says "Awaiting reply" instead of "Your turn" for conversations where the last message is theirs, on the filter tab, the list and the open conversation. Conversations you answered last say "waiting on them".
