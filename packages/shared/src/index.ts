@@ -345,6 +345,23 @@ export async function notifyInboxHub<Id>(
  * the binding yet deliver inline, as before, within the waitUntil budget. */
 
 /** Structural D1 view (no workers-types dependency). */
+/**
+ * True when a member signs in with this address: it is their own mailbox,
+ * private from admins inside Postey (dashboard, admin API keys, webhooks).
+ * Shared inboxes and addresses nobody signs in with are not.
+ */
+export async function isMemberMailbox(
+  db: WebhookDb,
+  address: string | null | undefined
+): Promise<boolean> {
+  if (!address) return false;
+  const row = await db
+    .prepare("SELECT 1 AS hit FROM users WHERE email = lower(?) AND role = 'member'")
+    .bind(address)
+    .first<{ hit: number }>();
+  return Boolean(row);
+}
+
 export interface WebhookDb {
   prepare(query: string): {
     bind(...values: unknown[]): {

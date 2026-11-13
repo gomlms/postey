@@ -25,6 +25,8 @@ const TABLES = [
   'webhook_deliveries',
   'inbox_addresses',
   'inbox_messages',
+  'inbox_access',
+  'user_tokens',
   'settings',
 ] as const;
 
@@ -35,6 +37,7 @@ const TABLES = [
 const REDACT: Partial<Record<(typeof TABLES)[number], string[]>> = {
   users: ['password_hash'],
   webhooks: ['secret'],
+  user_tokens: ['token_hash'],
 };
 
 const KEEP_DAYS = 14;

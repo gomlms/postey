@@ -36,6 +36,10 @@ const pendingKey = (scope: Scope): string =>
 export async function purgeAddresses(env: Bindings, scope: Scope): Promise<number> {
   const [column, id] = scopeColumn(scope);
   await env.DB.batch([
+    // Shared-inbox access goes with the addresses.
+    env.DB.prepare(
+      `DELETE FROM inbox_access WHERE address_id IN (SELECT id FROM inbox_addresses WHERE ${'addressId' in scope ? 'id' : 'domain_id'} = ?)`
+    ).bind(id),
     env.DB.prepare(
       `DELETE FROM inbox_addresses WHERE ${'addressId' in scope ? 'id' : 'domain_id'} = ?`
     ).bind(id),
@@ -101,6 +105,21 @@ export async function resumeInboxPurges(env: Bindings): Promise<void> {
     const [column] = scopeColumn(scope);
     budget -= (await purgeMessages(env, scope, column, id, budget)).used;
   }
+}
+
+/** Addresses in the scope that someone signs in with (a member's own
+ *  mailbox). Those can't be removed while the member exists: callers
+ *  refuse, and the admin removes the member first. */
+export async function memberMailboxes(env: Bindings, scope: Scope): Promise<string[]> {
+  const where = 'addressId' in scope ? 'a.id = ?' : 'a.domain_id = ?';
+  const rows = await env.DB.prepare(
+    `SELECT u.email FROM inbox_addresses a JOIN domains d ON d.id = a.domain_id
+     JOIN users u ON u.email = lower(a.local_part || '@' || d.name) AND u.role = 'member'
+     WHERE ${where}`
+  )
+    .bind('addressId' in scope ? scope.addressId : scope.domainId)
+    .all<{ email: string }>();
+  return rows.results.map((r) => r.email);
 }
 
 /** How much a purge would remove, for confirmations. */

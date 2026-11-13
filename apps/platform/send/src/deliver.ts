@@ -7,7 +7,13 @@
  * replaying the failure. Delivery truth (delivered / bounced / complained)
  * still arrives asynchronously via the events queue (events.ts).
  */
-import { fanOutWebhook, newId, type EventType, type WebhookEvent } from '@postey/shared';
+import {
+  fanOutWebhook,
+  isMemberMailbox,
+  newId,
+  type EventType,
+  type WebhookEvent,
+} from '@postey/shared';
 import type { Bindings } from './types';
 
 const PERMANENT_CODES = new Set([
@@ -348,6 +354,8 @@ async function runWebhooks(
   event: EventType,
   extra?: { recipient?: string; detail?: string }
 ): Promise<void> {
+  // A member's own mailbox is private from admins: no webhooks for it.
+  if (await isMemberMailbox(env.DB, row.from_email)) return;
   const payload: WebhookEvent = {
     type: `email.${event}`,
     created_at: new Date().toISOString(),

@@ -65,6 +65,15 @@ export function useInboxLive(enabled: boolean): void {
       socket.onclose = (ev) => {
         socket = null;
         window.clearInterval(heartbeat);
+        // 4001: this person's access changed (a shared inbox added or
+        // taken away, a role change). Reload what they may see, reconnect.
+        if (!stopped && ev.code === 4001) {
+          void qc.invalidateQueries({ queryKey: ['me'] });
+          void qc.invalidateQueries({ queryKey: ['inbox-addresses'] });
+          refreshInbox();
+          timer = window.setTimeout(connect, 500);
+          return;
+        }
         // 1008 (policy) and 1003 are how a missing or rejected upgrade
         // surfaces; do not hammer an instance that cannot serve us.
         if (stopped || ev.code === 1008 || ev.code === 1003) return;

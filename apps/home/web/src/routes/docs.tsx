@@ -143,6 +143,20 @@ function DocsPage(): ReactElement {
             in the dashboard, hashed at rest, and optionally scoped to one domain - a scoped key can
             only send from, and read mail belonging to, that domain. Revocation is immediate.
           </P>
+          <P>
+            Admins create <b>admin keys</b>, which use the whole API. Members (people an admin
+            invited, each with their own mailbox) create <b>inbox keys</b>: they work only on the
+            Replies API and the MCP server, and only for that member&apos;s mailboxes - their own
+            and any shared inbox they were given, or just one of them. Anything else answers{' '}
+            <Mono>403 restricted_api_key</Mono>. An inbox key stops working the moment its owner is
+            paused or removed, and loses a shared inbox the moment it is taken away from them.
+          </P>
+          <P>
+            A member&apos;s own mailbox (the address they sign in with) is private: admin keys
+            don&apos;t list or read its mail, don&apos;t see what it sent, can&apos;t send from it (
+            <Mono>403 invalid_from_address</Mono>), and webhooks don&apos;t fire for it. Shared
+            inboxes and other addresses work as before.
+          </P>
 
           <H2 id="api">Send API</H2>
           <H3>POST /api/emails</H3>
@@ -343,7 +357,10 @@ function verifyPostey(rawBody, timestamp, signature) {
             <Mono>get_reply</Mono>, <Mono>get_reply_attachment</Mono>, <Mono>get_conversation</Mono>
             , <Mono>reply_to</Mono>, <Mono>suppress_address</Mono>, <Mono>list_suppressions</Mono>.
             Every tool dispatches to the real REST routes, so key scoping, idempotency, and
-            suppression checks apply exactly as they do to your own code.
+            suppression checks apply exactly as they do to your own code. An inbox key is offered
+            only the five inbox tools (<Mono>list_replies</Mono>, <Mono>get_reply</Mono>,{' '}
+            <Mono>get_reply_attachment</Mono>, <Mono>get_conversation</Mono>, <Mono>reply_to</Mono>
+            ).
           </P>
 
           <H2 id="updates">Updates</H2>

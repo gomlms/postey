@@ -13,6 +13,7 @@ import { Hono, type Context } from 'hono';
 import {
   base64ToBytes,
   newId,
+  isMemberMailbox,
   parseAddress,
   renderTemplate,
   likeContains,
@@ -35,9 +36,22 @@ type ApiKeyRow = {
   id: string;
   domain_id: string | null;
   revoked_at: number | null;
+  user_id: string | null;
+  scope: string;
+  address_id: string | null;
+  owner_email: string | null;
+  owner_role: string | null;
+  owner_status: string | null;
 };
 
-type Variables = { apiKey: ApiKeyRow };
+/**
+ * The mail a key may see. An inbox key: 'only' its owner's mailboxes (or the
+ * one it's pinned to). An admin key: everything 'except' members' own
+ * mailboxes, which are private from admins.
+ */
+type MailScope = { mode: 'only' | 'except'; addressIds: string[]; emails: string[] };
+
+type Variables = { apiKey: ApiKeyRow; scope: MailScope; inboxOnly: boolean };
 type AppCtx = Context<{ Bindings: Bindings; Variables: Variables }>;
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -116,6 +130,41 @@ app.get('/health', (c) => c.json({ status: 'ok', timestamp: new Date().toISOStri
 
 /* ── API-key auth ────────────────────────────────────────────────── */
 
+/** Everything an inbox key may call (method + exact path shape). */
+const INBOX_KEY_ROUTES: [string, RegExp][] = [
+  ['GET', /^\/(api\/)?replies$/],
+  ['GET', /^\/(api\/)?replies\/[^/]+$/],
+  ['GET', /^\/(api\/)?replies\/[^/]+\/attachments\/[^/]+$/],
+  ['GET', /^\/(api\/)?conversations\/[^/]+$/],
+  ['POST', /^\/(api\/)?replies\/[^/]+\/reply$/],
+  ['POST', /^\/(api\/)?mcp$/],
+];
+
+/** MCP tools an inbox key is offered (the rest would be refused anyway). */
+const INBOX_KEY_TOOLS = [
+  'list_replies',
+  'get_reply',
+  'get_reply_attachment',
+  'get_conversation',
+  'reply_to',
+];
+
+const inScope = (scope: MailScope, addressId: unknown): boolean => {
+  if (typeof addressId !== 'string') return false;
+  const listed = scope.addressIds.includes(addressId);
+  return scope.mode === 'only' ? listed : !listed;
+};
+const fromInScope = (scope: MailScope, email: unknown): boolean => {
+  if (typeof email !== 'string') return false;
+  const listed = scope.emails.includes(email.toLowerCase());
+  return scope.mode === 'only' ? listed : !listed;
+};
+/** A SQL condition limiting a column to the scope, with its bind value. */
+const scopeSql = (column: string, scope: MailScope, by: 'id' | 'email') => ({
+  sql: `${by === 'email' ? `lower(${column})` : column} ${scope.mode === 'only' ? 'IN' : 'NOT IN'} (SELECT value FROM json_each(?))`,
+  bind: JSON.stringify(by === 'id' ? scope.addressIds : scope.emails),
+});
+
 /* Every route but the two probes above needs a key - including the
  * Resend-compatible aliases at the root (/emails, /replies, /mcp, ...),
  * which used to skip auth and crash on the missing key. */
@@ -128,12 +177,67 @@ app.use('*', async (c, next) => {
   }
   const hash = await sha256Hex(key);
   const row = await c.env.DB.prepare(
-    'SELECT id, domain_id, revoked_at FROM api_keys WHERE key_hash = ?'
+    `SELECT k.id, k.domain_id, k.revoked_at, k.user_id, k.scope, k.address_id,
+            u.email AS owner_email, u.role AS owner_role, u.status AS owner_status
+     FROM api_keys k LEFT JOIN users u ON u.id = k.user_id WHERE k.key_hash = ?`
   )
     .bind(hash)
     .first<ApiKeyRow>();
   if (!row || row.revoked_at) return c.json({ error: 'Invalid API key' }, 401);
+  // A key belongs to a person: it stops when they're paused or removed.
+  if (row.user_id && row.owner_status !== 'active') {
+    return c.json({ error: 'Invalid API key' }, 401);
+  }
   c.set('apiKey', row);
+  /* Inbox keys (every key a member owns) reach only the inbox routes, and
+   * only the mailboxes their owner may open right now. Anything that isn't
+   * an admin's full key is treated as an inbox key. */
+  const fullKey = row.scope === 'full' && (row.user_id === null || row.owner_role === 'admin');
+  if (fullKey) {
+    const own = (
+      await c.env.DB.prepare(
+        `SELECT a.id, lower(a.local_part || '@' || d.name) AS email
+         FROM inbox_addresses a JOIN domains d ON d.id = a.domain_id
+         JOIN users u ON u.email = lower(a.local_part || '@' || d.name) AND u.role = 'member'`
+      ).all<{ id: string; email: string }>()
+    ).results;
+    c.set('inboxOnly', false);
+    c.set('scope', {
+      mode: 'except',
+      addressIds: own.map((m) => m.id),
+      emails: own.map((m) => m.email),
+    });
+  } else {
+    if (!INBOX_KEY_ROUTES.some(([m, re]) => m === c.req.method && re.test(c.req.path))) {
+      return c.json(
+        {
+          error:
+            'This API key can only use the inbox API: replies, conversations, reply, and the MCP server.',
+          code: 'restricted_api_key',
+        },
+        403
+      );
+    }
+    const mailboxes = row.user_id
+      ? (
+          await c.env.DB.prepare(
+            `SELECT a.id, lower(a.local_part || '@' || d.name) AS email
+             FROM inbox_access x
+             JOIN inbox_addresses a ON a.id = x.address_id
+             JOIN domains d ON d.id = a.domain_id
+             WHERE x.user_id = ?1 AND (?2 IS NULL OR x.address_id = ?2)`
+          )
+            .bind(row.user_id, row.address_id)
+            .all<{ id: string; email: string }>()
+        ).results
+      : [];
+    c.set('inboxOnly', true);
+    c.set('scope', {
+      mode: 'only',
+      addressIds: mailboxes.map((m) => m.id),
+      emails: mailboxes.map((m) => m.email),
+    });
+  }
   c.executionCtx.waitUntil(
     // At most one write a minute per key: an MCP tool call authenticates
     // twice (the call, then its internal REST request), and busy keys
@@ -208,6 +312,16 @@ async function handleSend(c: AppCtx): Promise<Response> {
   }
   if (key.domain_id && key.domain_id !== domain.id) {
     return c.json({ error: 'This API key cannot send from that domain' }, 403);
+  }
+  // A member's own address is theirs alone: no admin key sends as them.
+  if (await isMemberMailbox(c.env.DB, from.email)) {
+    return c.json(
+      {
+        error: `${from.email} is a member's own mailbox; only they can send from it.`,
+        code: 'invalid_from_address',
+      },
+      403
+    );
   }
 
   /* Template merge - a template is usable if shared (no domain) or owned by
@@ -532,6 +646,7 @@ async function getEmail(c: AppCtx): Promise<Response> {
     .first<Record<string, unknown>>();
   if (!row) return c.json({ error: 'Not found' }, 404);
   if (key.domain_id && row.domain_id !== key.domain_id) return c.json({ error: 'Not found' }, 404);
+  if (!fromInScope(c.get('scope'), row.from_email)) return c.json({ error: 'Not found' }, 404);
   const recipients = await c.env.DB.prepare(
     'SELECT address, kind, status, error FROM message_recipients WHERE message_id = ?'
   )
@@ -614,6 +729,10 @@ async function listEmails(c: AppCtx): Promise<Response> {
     where.push('m.status = ?');
     binds.push(status);
   }
+  // Admin keys don't list mail sent from members' own mailboxes.
+  const own = scopeSql('m.from_email', c.get('scope'), 'email');
+  where.push(own.sql);
+  binds.push(own.bind);
   return listPage(c, {
     table: 'messages',
     cols: 'm.id, m.from_email, m.to_json, m.subject, m.status, m.error_code, m.created_at, m.completed_at',
@@ -631,6 +750,7 @@ app.get('/emails/:id', getEmail);
 
 async function listReplies(c: AppCtx): Promise<Response> {
   const key = c.get('apiKey');
+  const scope = scopeSql('m.address_id', c.get('scope'), 'id');
   const unreadOnly = c.req.query('unread') === 'true';
   const where: string[] = [];
   const binds: unknown[] = [];
@@ -638,6 +758,8 @@ async function listReplies(c: AppCtx): Promise<Response> {
     where.push('m.domain_id = ?');
     binds.push(key.domain_id);
   }
+  where.push(scope.sql);
+  binds.push(scope.bind);
   if (unreadOnly) where.push('m.read_at IS NULL');
   return listPage(c, {
     table: 'inbox_messages',
@@ -655,6 +777,7 @@ async function getReply(c: AppCtx): Promise<Response> {
     .first<{ domain_id: string; body_r2_key: string | null } & Record<string, unknown>>();
   if (!row) return c.json({ error: 'Not found' }, 404);
   if (key.domain_id && row.domain_id !== key.domain_id) return c.json({ error: 'Not found' }, 404);
+  if (!inScope(c.get('scope'), row.address_id)) return c.json({ error: 'Not found' }, 404);
   const body = row.body_r2_key ? await c.env.BODIES.get(row.body_r2_key) : null;
   const content = body
     ? ((await body.json()) as {
@@ -715,12 +838,13 @@ async function getReplyAttachment(c: AppCtx): Promise<Response> {
   const idx = Number(c.req.param('idx'));
   if (!Number.isInteger(idx) || idx < 0 || idx > 19) return c.json({ error: 'Not found' }, 404);
   const row = await c.env.DB.prepare(
-    'SELECT domain_id, body_r2_key FROM inbox_messages WHERE id = ?'
+    'SELECT domain_id, address_id, body_r2_key FROM inbox_messages WHERE id = ?'
   )
     .bind(c.req.param('id'))
-    .first<{ domain_id: string; body_r2_key: string | null }>();
+    .first<{ domain_id: string; address_id: string; body_r2_key: string | null }>();
   if (!row?.body_r2_key) return c.json({ error: 'Not found' }, 404);
   if (key.domain_id && row.domain_id !== key.domain_id) return c.json({ error: 'Not found' }, 404);
+  if (!inScope(c.get('scope'), row.address_id)) return c.json({ error: 'Not found' }, 404);
   const bodyObj = await c.env.BODIES.get(row.body_r2_key);
   if (!bodyObj) return c.json({ error: 'Not found' }, 404);
   const manifest = (
@@ -785,11 +909,31 @@ async function getConversation(c: AppCtx): Promise<Response> {
   const key = c.get('apiKey');
   const seed = c.req.param('id') ?? '';
   if (!seed) return c.json({ error: 'Not found' }, 404);
-  const seedTable = seed.startsWith('inb') ? 'inbox_messages' : 'messages';
-  const seedRow = await c.env.DB.prepare(`SELECT thread_id FROM ${seedTable} WHERE id = ?`)
-    .bind(seed)
-    .first<{ thread_id: string | null }>();
+  const scope = c.get('scope');
+  const seedRow = seed.startsWith('inb')
+    ? await c.env.DB.prepare(
+        'SELECT thread_id, address_id, NULL AS from_email FROM inbox_messages WHERE id = ?'
+      )
+        .bind(seed)
+        .first<{ thread_id: string | null; address_id: string | null; from_email: string | null }>()
+    : await c.env.DB.prepare(
+        'SELECT thread_id, NULL AS address_id, from_email FROM messages WHERE id = ?'
+      )
+        .bind(seed)
+        .first<{
+          thread_id: string | null;
+          address_id: string | null;
+          from_email: string | null;
+        }>();
   if (!seedRow) return c.json({ error: 'Not found' }, 404);
+  // The message asked for must be in a mailbox this key may see.
+  if (
+    !(seed.startsWith('inb')
+      ? inScope(scope, seedRow.address_id)
+      : fromInScope(scope, seedRow.from_email))
+  ) {
+    return c.json({ error: 'Not found' }, 404);
+  }
   const threadId = seedRow.thread_id ?? seed;
 
   const loadBody = async (
@@ -818,19 +962,21 @@ async function getConversation(c: AppCtx): Promise<Response> {
   const outbound = (
     await c.env.DB.prepare(
       `SELECT id, domain_id, from_email, from_name, to_json, subject, status, body_r2_key,
-              in_reply_to_inbox_id, created_at, sent_at
-       FROM messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?`
+              in_reply_to_inbox_id, created_at, sent_at, sent_by
+       FROM messages WHERE thread_id = ? AND ${scopeSql('from_email', scope, 'email').sql}
+       ORDER BY created_at DESC LIMIT ?`
     )
-      .bind(threadId, CONVERSATION_CAP)
+      .bind(threadId, scopeSql('from_email', scope, 'email').bind, CONVERSATION_CAP)
       .all<Record<string, unknown>>()
   ).results.reverse(); // the newest ones, oldest first
   const inbound = (
     await c.env.DB.prepare(
       `SELECT id, domain_id, from_email, from_name, reply_to_email, to_email, subject, body_r2_key,
               reply_to_message_id, read_at, created_at
-       FROM inbox_messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?`
+       FROM inbox_messages WHERE thread_id = ? AND ${scopeSql('address_id', scope, 'id').sql}
+       ORDER BY created_at DESC LIMIT ?`
     )
-      .bind(threadId, CONVERSATION_CAP)
+      .bind(threadId, scopeSql('address_id', scope, 'id').bind, CONVERSATION_CAP)
       .all<Record<string, unknown>>()
   ).results.reverse(); // the newest ones, oldest first
 
@@ -860,6 +1006,7 @@ async function getConversation(c: AppCtx): Promise<Response> {
           to: JSON.parse((r.to_json as string) ?? '[]') as string[],
           subject: r.subject,
           status: r.status,
+          sent_by: r.sent_by ?? null,
           text: body.text,
           html: body.html,
           in_reply_to: r.in_reply_to_inbox_id,
@@ -931,7 +1078,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
   if (text.length > 500_000) return c.json({ error: 'Reply too large' }, 422);
 
   const inbound = await c.env.DB.prepare(
-    `SELECT m.id, m.thread_id, m.domain_id, m.from_email, m.reply_to_email, m.subject,
+    `SELECT m.id, m.thread_id, m.domain_id, m.address_id, m.from_email, m.reply_to_email, m.subject,
             m.message_id_header, m.references_header,
             p.provider_message_id AS parent_provider_message_id,
             a.local_part, d.name AS domain_name, d.status AS domain_status
@@ -946,6 +1093,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
       id: string;
       thread_id: string | null;
       domain_id: string;
+      address_id: string;
       from_email: string;
       reply_to_email: string | null;
       subject: string;
@@ -958,6 +1106,9 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
     }>();
   if (!inbound) return c.json({ error: 'Not found' }, 404);
   if (key.domain_id && inbound.domain_id !== key.domain_id) {
+    return c.json({ error: 'Not found' }, 404);
+  }
+  if (!inScope(c.get('scope'), inbound.address_id)) {
     return c.json({ error: 'Not found' }, 404);
   }
   if (inbound.domain_status !== 'active') {
@@ -1037,8 +1188,8 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
       await c.env.DB.batch([
         c.env.DB.prepare(
           `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, to_json, reply_to, subject,
-             body_r2_key, status, in_reply_to_inbox_id, idempotency_key, request_hash, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?, ?)`
+             body_r2_key, status, in_reply_to_inbox_id, idempotency_key, request_hash, sent_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?, ?, ?)`
         ).bind(
           id,
           inbound.thread_id ?? inbound.id,
@@ -1052,6 +1203,7 @@ async function replyToInbound(c: AppCtx): Promise<Response> {
           inbound.id,
           idem,
           requestHash,
+          key.owner_email,
           now
         ),
         c.env.DB.prepare(
@@ -1242,7 +1394,9 @@ app.get('/api/suppressions', async (c) => {
  * dispatching in-process so tools reuse the real routes. */
 const mcp = mcpHandler(
   (path, init, c) => Promise.resolve(app.request(path, init, c.env, c.executionCtx)),
-  () => 'postey'
+  () => 'postey',
+  // Inbox keys are offered only the inbox tools.
+  (c) => (c.get('inboxOnly') ? INBOX_KEY_TOOLS : null)
 );
 app.post('/api/mcp', (c) => mcp(c));
 app.post('/mcp', (c) => mcp(c));

@@ -7,7 +7,7 @@ import { validate } from '../lib/validate';
 import { newId } from '@postey/shared';
 import { sendingDnsChecks, sendingDnsReady, zoneFacts } from '../lib/dns';
 import { advance, DOMAIN_SELECT, toView, type DomainView } from '../lib/domain-setup';
-import { inboxFootprint, purgeAddresses } from '../lib/inbox-purge';
+import { inboxFootprint, memberMailboxes, purgeAddresses } from '../lib/inbox-purge';
 import { parseProbe, probeKey, sendProbe } from '../lib/probe';
 import { verifyKey, verifySendingByMail } from '../lib/sending-verify';
 import type { Bindings, Variables } from '../types';
@@ -178,6 +178,15 @@ app.get('/domains/:id/receiving', async (c) => {
 
 app.delete('/domains/:id/receiving', async (c) => {
   const id = c.req.param('id');
+  const owners = await memberMailboxes(c.env, { domainId: id });
+  if (owners.length) {
+    return c.json(
+      {
+        error: `Members sign in with mailboxes on this domain (${owners.join(', ')}). Remove them first.`,
+      },
+      409
+    );
+  }
   await purgeAddresses(c.env, { domainId: id });
   // Turning it back on proves routing again: it may have changed meanwhile.
   await c.env.DB.batch([
@@ -285,6 +294,15 @@ app.delete('/domains/:id', async (c) => {
     .first<{ n: number }>();
   if ((used?.n ?? 0) > 0) {
     return c.json({ error: 'Domain has send history; archive it instead' }, 409);
+  }
+  const owners = await memberMailboxes(c.env, { domainId: id });
+  if (owners.length) {
+    return c.json(
+      {
+        error: `Members sign in with mailboxes on this domain (${owners.join(', ')}). Remove them first.`,
+      },
+      409
+    );
   }
   // Detach scoped resources first so the FK references never dangle: scoped
   // keys are revoked and unscoped, scoped templates become shared, scoped

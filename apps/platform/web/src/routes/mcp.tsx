@@ -4,6 +4,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useInstanceConfig } from '@/lib/instance';
 import { api } from '@/lib/api';
 import { Button, Dropdown, ErrorNote, Field, Input, Modal, PageHeader, useCopy } from '@/lib/ui';
+import { useMe } from '@/lib/me';
+
+/** The tools a member's inbox key is offered (the server enforces this). */
+const INBOX_TOOLS = [
+  'list_replies',
+  'get_reply',
+  'get_reply_attachment',
+  'get_conversation',
+  'reply_to',
+];
 
 const CodeEditor = lazy(() => import('@/lib/code-editor'));
 
@@ -184,11 +194,16 @@ interface KeyRow {
 function McpPage(): ReactElement {
   const qc = useQueryClient();
   const config = useInstanceConfig();
+  const me = useMe();
+  const admin = me.data?.role === 'admin';
   const keys = useQuery({ queryKey: ['keys'], queryFn: () => api.get<KeyRow[]>('/api/keys') });
   const domains = useQuery({
     queryKey: ['domains'],
     queryFn: () => api.get<{ id: string; name: string; status: string }[]>('/api/domains'),
+    enabled: admin,
   });
+  // A member's keys are inbox keys: they get the inbox tools only.
+  const tools = admin ? TOOLS : TOOLS.filter((t) => INBOX_TOOLS.includes(t.name));
 
   const [client, setClient] = useState<ClientId>('claude-code');
   const [keyId, setKeyId] = useState('');
@@ -236,7 +251,11 @@ function McpPage(): ReactElement {
     <div className="mx-auto max-w-6xl space-y-4">
       <PageHeader
         title="MCP server"
-        sub="Give Claude and other agents their own email tools - send, look up delivery status, manage templates and suppressions."
+        sub={
+          admin
+            ? 'Give Claude and other agents their own email tools - send, look up delivery status, manage templates and suppressions.'
+            : 'Connect Claude, Cursor or any MCP client to your mailboxes with an inbox key: read mail, read whole conversations, and reply.'
+        }
       />
 
       {/* endpoint - always visible, independent of the steps below */}
@@ -254,7 +273,7 @@ function McpPage(): ReactElement {
         </div>
         <div className="text-right">
           <span className="inline-block rounded-full bg-ok-soft px-2.5 py-0.5 text-[11.5px] font-bold text-ok">
-            {TOOLS.length} tools available
+            {tools.length} tools available
           </span>
           <p className="mt-1.5 text-[11.5px] text-ink-soft">Streamable HTTP · Bearer-key auth</p>
         </div>
@@ -354,14 +373,14 @@ function McpPage(): ReactElement {
           <div className="flex items-center justify-between">
             <h2 className="text-[15px] font-semibold text-ink">Tools</h2>
             <span className="rounded-full bg-ok-soft px-2.5 py-0.5 text-[11.5px] font-bold text-ok">
-              {TOOLS.length}
+              {tools.length}
             </span>
           </div>
           <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">
             What a connected agent can do, scoped by the key it authenticates with.
           </p>
           <div className="mt-3">
-            {TOOLS.map((t, i) => (
+            {tools.map((t, i) => (
               <div
                 key={t.name}
                 className={`flex items-baseline gap-2.5 py-2 ${i ? 'border-t border-line-soft' : ''}`}
@@ -392,21 +411,30 @@ function McpPage(): ReactElement {
                 onChange={(e) => setName(e.target.value)}
               />
             </Field>
-            <Field label="Scope">
-              <Dropdown
-                full
-                value={domainId}
-                onChange={setDomainId}
-                options={[
-                  { value: '', label: 'All domains' },
-                  ...(scopable ?? []).map((d) => ({ value: d.id, label: d.name })),
-                ]}
-              />
-            </Field>
-            <p className="text-xs leading-relaxed text-ink-soft">
-              The new key drops straight into step 2 and the config snippet. A scoped key can only
-              send from its domain.
-            </p>
+            {admin ? (
+              <>
+                <Field label="Scope">
+                  <Dropdown
+                    full
+                    value={domainId}
+                    onChange={setDomainId}
+                    options={[
+                      { value: '', label: 'All domains' },
+                      ...(scopable ?? []).map((d) => ({ value: d.id, label: d.name })),
+                    ]}
+                  />
+                </Field>
+                <p className="text-xs leading-relaxed text-ink-soft">
+                  The new key drops straight into step 2 and the config snippet. A scoped key can
+                  only send from its domain.
+                </p>
+              </>
+            ) : (
+              <p className="text-xs leading-relaxed text-ink-soft">
+                An inbox key for all your mailboxes. It drops straight into step 2 and the config
+                snippet. To limit a key to one mailbox, create it on the API keys page.
+              </p>
+            )}
             <ErrorNote error={create.error} />
             <div className="flex justify-end gap-2 pt-1">
               <Button

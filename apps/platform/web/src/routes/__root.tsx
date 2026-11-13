@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement } from 'react';
-import { createRootRoute, Link, Outlet, useRouterState } from '@tanstack/react-router';
+import { createRootRoute, Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
   Gauge,
@@ -13,6 +13,7 @@ import {
   Send,
   ShieldOff,
   Sparkles,
+  Users,
   Webhook,
   type LucideIcon,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ import { Skeleton, useEscapeLayer } from '@/lib/ui';
 import { AccountMenu } from '@/lib/account-menu';
 import { useInboxLive } from '@/lib/live';
 import { updateUrl, useInstanceConfig, useLatestVersion } from '@/lib/instance';
+import { MEMBER_PATHS, type Me } from '@/lib/me';
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -41,7 +43,10 @@ interface NavItem {
 const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = [
   {
     label: null,
-    items: [{ to: '/domains', label: 'Domains', icon: Globe, countKey: 'domains' }],
+    items: [
+      { to: '/domains', label: 'Domains', icon: Globe, countKey: 'domains' },
+      { to: '/members', label: 'Members', icon: Users },
+    ],
   },
   {
     label: 'Sending',
@@ -63,13 +68,33 @@ const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = 
   },
 ];
 
+/* A member's sidebar: their mailboxes, and the keys an AI client uses. */
+const MEMBER_SECTIONS: typeof SECTIONS = [
+  { label: 'Inbox', items: [], inbox: true },
+  {
+    label: 'Integrations',
+    items: [
+      { to: '/keys', label: 'API keys', icon: KeyRound },
+      { to: '/mcp', label: 'MCP server', icon: Plug },
+    ],
+  },
+];
+
 export interface InboxAddressRow {
   id: string;
   local_part: string;
   domain_id: string;
   domain_name: string;
+  /** Sending status of the address's domain ('active' sends). */
+  domain_status?: string;
   /** 0 | 1 from SQLite's EXISTS. */
   has_unread: number;
+  /** The person who signs in with this address, when it is someone's own. */
+  owner_email?: string | null;
+  /** Who else can open it, when it is a shared inbox. */
+  shared_with?: string[];
+  /** For admins: a member's own mailbox, whose mail is private to them. */
+  private?: boolean;
 }
 
 function UpdatePill(): ReactElement | null {
@@ -94,9 +119,9 @@ function UpdatePill(): ReactElement | null {
 
 /* ── brand ───────────────────────────────────────────────────────── */
 
-function Brand(): ReactElement {
+function Brand({ home }: { home: string }): ReactElement {
   return (
-    <Link to="/domains" className="flex items-center gap-2.5 px-5 pb-2 pt-4">
+    <Link to={home} className="flex items-center gap-2.5 px-5 pb-2 pt-4">
       <img src="/logo.svg" alt="" className="h-6 w-6" />
       <span className="text-[15px] font-semibold leading-tight tracking-tight text-ink">
         postey<span className="text-accent">.</span>
@@ -125,6 +150,7 @@ function InboxNav({
   loading,
   byDomain,
   navLink,
+  member = false,
 }: {
   active: boolean;
   addr: string | undefined;
@@ -132,6 +158,9 @@ function InboxNav({
   loading: boolean;
   byDomain: Map<string, InboxAddressRow[]>;
   navLink: (active: boolean) => string;
+  /** A member's groups are "Yours" and "Shared", with full addresses, and
+   *  they can't add addresses. */
+  member?: boolean;
 }): ReactElement {
   const allActive = active && !addr;
   return (
@@ -153,7 +182,11 @@ function InboxNav({
           indented to the text column of the item above them. */}
       {[...byDomain.entries()].map(([domainName, rows]) => (
         <div key={domainName}>
-          <div className="truncate pb-1 pl-[26px] pr-2.5 pt-2.5 font-mono text-[10px] font-semibold tracking-tight text-ink-soft/70">
+          <div
+            className={`truncate pb-1 pl-[26px] pr-2.5 pt-2.5 text-[10px] font-semibold text-ink-soft/70 ${
+              member ? 'uppercase tracking-[0.08em]' : 'font-mono tracking-tight'
+            }`}
+          >
             {domainName}
           </div>
           <div className="space-y-0.5">
@@ -166,7 +199,9 @@ function InboxNav({
                   search={{ addr: a.id }}
                   className={`${navLink(rowActive)} !pl-9`}
                 >
-                  <span className="truncate font-mono text-[12px]">{a.local_part}@</span>
+                  <span className="truncate font-mono text-[12px]">
+                    {a.local_part}@{member ? a.domain_name : ''}
+                  </span>
                   {unreadDot(Boolean(a.has_unread))}
                 </Link>
               );
@@ -174,15 +209,17 @@ function InboxNav({
           </div>
         </div>
       ))}
-      <div className="pl-[26px] pt-2">
-        <Link
-          to="/inbox"
-          search={{ new: true }}
-          className="flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-line px-2.5 py-1.5 text-[12px] font-semibold text-ink-soft transition hover:border-accent/50 hover:text-accent-deep"
-        >
-          <Plus className="h-3.5 w-3.5" /> New address
-        </Link>
-      </div>
+      {!member && (
+        <div className="pl-[26px] pt-2">
+          <Link
+            to="/inbox"
+            search={{ new: true }}
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-line px-2.5 py-1.5 text-[12px] font-semibold text-ink-soft transition hover:border-accent/50 hover:text-accent-deep"
+          >
+            <Plus className="h-3.5 w-3.5" /> New address
+          </Link>
+        </div>
+      )}
     </>
   );
 }
@@ -198,13 +235,23 @@ function RootLayout(): ReactElement {
   useEscapeLayer(navOpen, () => setNavOpen(false));
   // The sign-in page renders without the shell: no session queries there,
   // or their 401 would send it back to /login, forever.
-  const signedInPage = path !== '/login';
+  // The sign-in page and invite links render without the shell.
+  const signedInPage = path !== '/login' && !path.startsWith('/invite/');
   const me = useQuery({
     queryKey: ['me'],
-    queryFn: () => api.get<{ email: string }>('/api/me'),
+    queryFn: () => api.get<Me>('/api/me'),
     enabled: signedInPage,
     retry: false,
   });
+  const admin = me.data?.role === 'admin';
+  const navigate = useNavigate();
+  // A member on an admin page (an old link, a typed URL) goes to their inbox.
+  // The server refuses those pages' requests either way.
+  const offLimits =
+    Boolean(me.data) && !admin && !MEMBER_PATHS.some((p) => path === p || path.startsWith(`${p}/`));
+  useEffect(() => {
+    if (offLimits) void navigate({ to: '/inbox', replace: true });
+  }, [offLimits, navigate]);
   // Only a missing or expired session means signing in again; any other
   // failure (a 500, the network) keeps you here with a way to retry.
   const needsSignIn = me.error instanceof ApiError && me.error.status === 401;
@@ -218,7 +265,7 @@ function RootLayout(): ReactElement {
     queryKey: ['counts'],
     queryFn: () =>
       api.get<{ domains: number; suppressions: number; webhooks: number }>('/api/counts'),
-    enabled: signedInPage,
+    enabled: signedInPage && admin,
     staleTime: 60_000,
     retry: false,
   });
@@ -233,13 +280,27 @@ function RootLayout(): ReactElement {
   // Live inbox updates once signed in (no-op on instances without the hub).
   useInboxLive(Boolean(me.data));
 
-  const inboxUnread = addresses.data?.some((a) => a.has_unread) ?? false;
+  const inboxUnread = addresses.data?.some((a) => a.has_unread && !a.private) ?? false;
   const byDomain = new Map<string, InboxAddressRow[]>();
   for (const a of addresses.data ?? []) {
-    byDomain.set(a.domain_name, [...(byDomain.get(a.domain_name) ?? []), a]);
+    // Members' own mailboxes aren't in an admin's inbox.
+    if (a.private) continue;
+    // A member's mailboxes group as theirs and shared; an admin's by domain.
+    const group = admin
+      ? a.domain_name
+      : a.owner_email && a.owner_email === me.data?.email.toLowerCase()
+        ? 'Yours'
+        : 'Shared';
+    byDomain.set(group, [...(byDomain.get(group) ?? []), a]);
+  }
+  if (!admin && byDomain.has('Shared') && byDomain.has('Yours')) {
+    // Yours first.
+    const shared = byDomain.get('Shared')!;
+    byDomain.delete('Shared');
+    byDomain.set('Shared', shared);
   }
 
-  if (path === '/login') return <Outlet />;
+  if (!signedInPage) return <Outlet />;
   if (me.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center gap-2.5 text-sm text-ink-soft">
@@ -248,7 +309,7 @@ function RootLayout(): ReactElement {
       </div>
     );
   }
-  if (needsSignIn) return <></>;
+  if (needsSignIn || offLimits) return <></>;
   if (me.isError) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 px-4 text-center">
@@ -302,9 +363,9 @@ function RootLayout(): ReactElement {
           navOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <Brand />
+        <Brand home={admin ? '/domains' : '/inbox'} />
         <nav className="flex-1 overflow-y-auto px-3">
-          {SECTIONS.map((section, si) => (
+          {(admin ? SECTIONS : MEMBER_SECTIONS).map((section, si) => (
             <div key={section.label ?? si}>
               {section.label && (
                 <div className="px-2.5 pb-1.5 pt-4 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-ink-soft/70">
@@ -319,6 +380,7 @@ function RootLayout(): ReactElement {
                   loading={addresses.isLoading}
                   byDomain={byDomain}
                   navLink={navLink}
+                  member={!admin}
                 />
               ) : (
                 <div className="space-y-0.5">
@@ -344,8 +406,8 @@ function RootLayout(): ReactElement {
             </div>
           ))}
         </nav>
-        <UpdatePill />
-        <AccountMenu email={me.data?.email} />
+        {admin && <UpdatePill />}
+        <AccountMenu email={me.data?.email} admin={admin} />
       </aside>
       <main className="min-w-0 flex-1 px-4 py-5 md:px-10 md:py-9">
         <Outlet />

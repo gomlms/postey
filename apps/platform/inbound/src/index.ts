@@ -14,6 +14,7 @@
 import PostalMime from 'postal-mime';
 import {
   fanOutWebhook,
+  isMemberMailbox,
   newId,
   notifyInboxHub,
   type WebhookEvent,
@@ -414,6 +415,8 @@ async function dispatchReplyWebhook(
   ctx: ExecutionContext,
   data: WebhookEvent['data']
 ): Promise<void> {
+  // A member's own mailbox is private from admins: no webhooks for it.
+  if (await isMemberMailbox(env.DB, (data as { to?: string }).to)) return;
   const payload: WebhookEvent = {
     type: 'email.reply.received',
     created_at: new Date().toISOString(),

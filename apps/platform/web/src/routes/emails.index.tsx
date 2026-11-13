@@ -44,6 +44,8 @@ interface MessageRow {
   template_id: string | null;
   created_at: number;
   recipient_count: number;
+  /** The person who sent it from the dashboard or an inbox key. */
+  sent_by: string | null;
 }
 
 interface MessagePage {
@@ -249,7 +251,7 @@ function EmailsPage(): ReactElement {
 
       {rows.length > 0 ? (
         <Table
-          head={['Recipient', 'Subject', 'Template', 'Status', 'Sent']}
+          head={['Recipient', 'Subject', 'Sent by', 'Status', 'Sent']}
           foot={
             <>
               <span className="tabular-nums">
@@ -286,13 +288,16 @@ function EmailsPage(): ReactElement {
                 <p className="mt-0.5 font-mono text-[10.5px] text-ink-soft/80">{m.id}</p>
               </td>
               <td className="max-w-[260px] truncate px-4 py-2.5 text-ink-soft">{m.subject}</td>
-              <td className="px-4 py-2.5">
-                {templateSlug(m.template_id) ? (
-                  <span className="rounded-md border border-line-soft bg-paper px-1.5 py-0.5 font-mono text-[10.5px] text-ink-soft">
+              <td className="max-w-[200px] px-4 py-2.5">
+                {m.sent_by ? (
+                  <span className="block truncate text-xs text-ink">{m.sent_by}</span>
+                ) : (
+                  <span className="text-xs text-ink-soft/60">API</span>
+                )}
+                {templateSlug(m.template_id) && (
+                  <span className="mt-0.5 inline-block rounded-md border border-line-soft bg-paper px-1.5 py-0.5 font-mono text-[10.5px] text-ink-soft">
                     {templateSlug(m.template_id)}
                   </span>
-                ) : (
-                  <span className="text-xs text-ink-soft/50">-</span>
                 )}
               </td>
               <td className="px-4 py-2.5">

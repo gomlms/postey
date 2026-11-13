@@ -14,6 +14,7 @@ import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as KeysRouteImport } from './routes/keys'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
+import { Route as MembersRouteImport } from './routes/members'
 import { Route as SendingRouteImport } from './routes/sending'
 import { Route as SuppressionsRouteImport } from './routes/suppressions'
 import { Route as TemplatesRouteImport } from './routes/templates'
@@ -22,6 +23,7 @@ import { Route as DomainsIndexRouteImport } from './routes/domains.index'
 import { Route as DomainsIdRouteImport } from './routes/domains.$id'
 import { Route as EmailsIndexRouteImport } from './routes/emails.index'
 import { Route as EmailsIdRouteImport } from './routes/emails.$id'
+import { Route as InviteTokenRouteImport } from './routes/invite.$token'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -46,6 +48,11 @@ const LoginRoute = LoginRouteImport.update({
 const McpRoute = McpRouteImport.update({
   id: '/mcp',
   path: '/mcp',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MembersRoute = MembersRouteImport.update({
+  id: '/members',
+  path: '/members',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SendingRoute = SendingRouteImport.update({
@@ -88,6 +95,11 @@ const EmailsIdRoute = EmailsIdRouteImport.update({
   path: '/emails/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const InviteTokenRoute = InviteTokenRouteImport.update({
+  id: '/invite/$token',
+  path: '/invite/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -95,12 +107,14 @@ export interface FileRoutesByFullPath {
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
+  '/members': typeof MembersRoute
   '/sending': typeof SendingRoute
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
   '/domains/$id': typeof DomainsIdRoute
   '/emails/$id': typeof EmailsIdRoute
+  '/invite/$token': typeof InviteTokenRoute
   '/domains/': typeof DomainsIndexRoute
   '/emails/': typeof EmailsIndexRoute
 }
@@ -110,12 +124,14 @@ export interface FileRoutesByTo {
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
+  '/members': typeof MembersRoute
   '/sending': typeof SendingRoute
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
   '/domains/$id': typeof DomainsIdRoute
   '/emails/$id': typeof EmailsIdRoute
+  '/invite/$token': typeof InviteTokenRoute
   '/domains': typeof DomainsIndexRoute
   '/emails': typeof EmailsIndexRoute
 }
@@ -126,12 +142,14 @@ export interface FileRoutesById {
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
+  '/members': typeof MembersRoute
   '/sending': typeof SendingRoute
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
   '/domains/$id': typeof DomainsIdRoute
   '/emails/$id': typeof EmailsIdRoute
+  '/invite/$token': typeof InviteTokenRoute
   '/domains/': typeof DomainsIndexRoute
   '/emails/': typeof EmailsIndexRoute
 }
@@ -143,12 +161,14 @@ export interface FileRouteTypes {
     | '/keys'
     | '/login'
     | '/mcp'
+    | '/members'
     | '/sending'
     | '/suppressions'
     | '/templates'
     | '/webhooks'
     | '/domains/$id'
     | '/emails/$id'
+    | '/invite/$token'
     | '/domains/'
     | '/emails/'
   fileRoutesByTo: FileRoutesByTo
@@ -158,12 +178,14 @@ export interface FileRouteTypes {
     | '/keys'
     | '/login'
     | '/mcp'
+    | '/members'
     | '/sending'
     | '/suppressions'
     | '/templates'
     | '/webhooks'
     | '/domains/$id'
     | '/emails/$id'
+    | '/invite/$token'
     | '/domains'
     | '/emails'
   id:
@@ -173,12 +195,14 @@ export interface FileRouteTypes {
     | '/keys'
     | '/login'
     | '/mcp'
+    | '/members'
     | '/sending'
     | '/suppressions'
     | '/templates'
     | '/webhooks'
     | '/domains/$id'
     | '/emails/$id'
+    | '/invite/$token'
     | '/domains/'
     | '/emails/'
   fileRoutesById: FileRoutesById
@@ -189,12 +213,14 @@ export interface RootRouteChildren {
   KeysRoute: typeof KeysRoute
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRoute
+  MembersRoute: typeof MembersRoute
   SendingRoute: typeof SendingRoute
   SuppressionsRoute: typeof SuppressionsRoute
   TemplatesRoute: typeof TemplatesRoute
   WebhooksRoute: typeof WebhooksRoute
   DomainsIdRoute: typeof DomainsIdRoute
   EmailsIdRoute: typeof EmailsIdRoute
+  InviteTokenRoute: typeof InviteTokenRoute
   DomainsIndexRoute: typeof DomainsIndexRoute
   EmailsIndexRoute: typeof EmailsIndexRoute
 }
@@ -234,6 +260,13 @@ declare module '@tanstack/react-router' {
       path: '/mcp'
       fullPath: '/mcp'
       preLoaderRoute: typeof McpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/members': {
+      id: '/members'
+      path: '/members'
+      fullPath: '/members'
+      preLoaderRoute: typeof MembersRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sending': {
@@ -292,6 +325,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EmailsIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/invite/$token': {
+      id: '/invite/$token'
+      path: '/invite/$token'
+      fullPath: '/invite/$token'
+      preLoaderRoute: typeof InviteTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -301,12 +341,14 @@ const rootRouteChildren: RootRouteChildren = {
   KeysRoute: KeysRoute,
   LoginRoute: LoginRoute,
   McpRoute: McpRoute,
+  MembersRoute: MembersRoute,
   SendingRoute: SendingRoute,
   SuppressionsRoute: SuppressionsRoute,
   TemplatesRoute: TemplatesRoute,
   WebhooksRoute: WebhooksRoute,
   DomainsIdRoute: DomainsIdRoute,
   EmailsIdRoute: EmailsIdRoute,
+  InviteTokenRoute: InviteTokenRoute,
   DomainsIndexRoute: DomainsIndexRoute,
   EmailsIndexRoute: EmailsIndexRoute,
 }

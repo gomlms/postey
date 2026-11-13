@@ -11,7 +11,8 @@ import {
   pageLimit,
   contentDisposition,
 } from '@postey/shared';
-import { purgeAddresses } from '../lib/inbox-purge';
+import { purgeAddresses, memberMailboxes } from '../lib/inbox-purge';
+import { canOpenAddress, canSeeFrom, mailScope, scopeSql } from '../lib/access';
 import type { Bindings, Variables } from '../types';
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -34,13 +35,40 @@ interface InboxAttachment {
  * inbox. No per-address message totals here: they scan every stored
  * message and only one confirmation dialog wants them (see the :id route). */
 app.get('/inbox/addresses', async (c) => {
+  /* A member gets only their own mailbox and the inboxes shared with them.
+   * An admin gets every address, but members' own mailboxes come back
+   * marked private (no unread flag): their mail isn't the admin's to read. */
+  const scope = await mailScope(c);
+  const member = scope.mode === 'only';
   const rows = await c.env.DB.prepare(
-    `SELECT a.id, a.local_part, a.domain_id, d.name AS domain_name, a.created_at,
-            EXISTS (SELECT 1 FROM inbox_messages m WHERE m.address_id = a.id AND m.read_at IS NULL) AS has_unread
+    `SELECT a.id, a.local_part, a.domain_id, d.name AS domain_name, d.status AS domain_status,
+            a.created_at,
+            EXISTS (SELECT 1 FROM inbox_messages m WHERE m.address_id = a.id AND m.read_at IS NULL) AS has_unread,
+            (SELECT u.email FROM users u WHERE u.email = lower(a.local_part || '@' || d.name) AND u.role = 'member') AS owner_email
      FROM inbox_addresses a JOIN domains d ON d.id = a.domain_id
+     WHERE ?1 IS NULL OR a.id IN (SELECT value FROM json_each(?1))
      ORDER BY d.name, a.local_part`
-  ).all();
-  return c.json({ data: rows.results });
+  )
+    .bind(member ? JSON.stringify(scope.addressIds) : null)
+    .all<{ id: string; owner_email: string | null } & Record<string, unknown>>();
+  // Who else can open each shared inbox ("Shared with Alex, Kai").
+  const people = (
+    await c.env.DB.prepare(
+      `SELECT x.address_id, u.email FROM inbox_access x JOIN users u ON u.id = x.user_id
+       WHERE ?1 IS NULL OR x.address_id IN (SELECT value FROM json_each(?1))`
+    )
+      .bind(member ? JSON.stringify(scope.addressIds) : null)
+      .all<{ address_id: string; email: string }>()
+  ).results;
+  return c.json({
+    data: rows.results.map((r) => ({
+      ...r,
+      ...(!member && scope.addressIds.includes(r.id) ? { private: true, has_unread: 0 } : {}),
+      shared_with: r.owner_email
+        ? []
+        : people.filter((p) => p.address_id === r.id).map((p) => p.email),
+    })),
+  });
 });
 
 /** One address with its stored-message total, for the remove confirmation. */
@@ -102,6 +130,13 @@ app.post(
 );
 
 app.delete('/inbox/addresses/:id', async (c) => {
+  const owners = await memberMailboxes(c.env, { addressId: c.req.param('id') });
+  if (owners.length) {
+    return c.json(
+      { error: `${owners[0]} is someone's sign-in mailbox. Remove that member first.` },
+      409
+    );
+  }
   // Stored bodies AND their attachment blobs go with the address.
   await purgeAddresses(c.env, { addressId: c.req.param('id') });
   return c.json({ data: { ok: true } });
@@ -180,12 +215,13 @@ function sendSettled(
 /* Dashboard sends carry a key per attempt, so a double click or a retried
  * request sends once. A failed attempt doesn't count: trying again sends. */
 const attemptKey = z.string().min(8).max(100).optional();
+/* Keys are per person: one person's key never replays another's send. */
 const PRIOR_ATTEMPT = `SELECT id, status FROM messages
-  WHERE api_key_id IS NULL AND idempotency_key = ? AND status != 'failed' LIMIT 1`;
+  WHERE api_key_id IS NULL AND idempotency_key = ? AND sent_by IS ? AND status != 'failed' LIMIT 1`;
 /** Only when no unfinished attempt with the key exists - checked in the
  *  insert itself, so two requests at once can't both get in. */
 const UNLESS_ATTEMPTED = `WHERE ? IS NULL OR NOT EXISTS (
-  SELECT 1 FROM messages WHERE api_key_id IS NULL AND idempotency_key = ? AND status != 'failed')`;
+  SELECT 1 FROM messages WHERE api_key_id IS NULL AND idempotency_key = ? AND sent_by IS ? AND status != 'failed')`;
 const replayAttempt = (prior: { id: string; status: string }) =>
   prior.status === 'sending'
     ? {
@@ -229,6 +265,15 @@ const THREAD_LIST_ALL = `SELECT ${THREAD_COLS} FROM inbox_messages m
   WHERE m.created_at <= ?
     AND EXISTS (SELECT 1 FROM inbox_addresses a WHERE a.id = m.address_id)
   ORDER BY m.created_at DESC LIMIT ?`;
+// A member's All mail: only the mailboxes they may open.
+const THREAD_LIST_MINE = `SELECT ${THREAD_COLS} FROM inbox_messages m
+  WHERE m.created_at <= ? AND m.address_id IN (SELECT value FROM json_each(?))
+  ORDER BY m.created_at DESC LIMIT ?`;
+// An admin's All mail: everything but members' own mailboxes.
+const THREAD_LIST_NOT_PRIVATE = `SELECT ${THREAD_COLS} FROM inbox_messages m
+  WHERE m.created_at <= ? AND m.address_id NOT IN (SELECT value FROM json_each(?))
+    AND EXISTS (SELECT 1 FROM inbox_addresses a WHERE a.id = m.address_id)
+  ORDER BY m.created_at DESC LIMIT ?`;
 const THREAD_LIST_ADDRESS = `SELECT ${THREAD_COLS} FROM inbox_messages m
   WHERE m.address_id = ? AND m.created_at <= ? ORDER BY m.created_at DESC LIMIT ?`;
 
@@ -236,6 +281,10 @@ const stripReply = (subject: string): string => subject.replace(/^\s*((re|fwd?|f
 
 app.get('/inbox/messages', async (c) => {
   const addressId = c.req.query('address_id') || null;
+  const scope = await mailScope(c);
+  if (addressId && !(await canOpenAddress(c, addressId))) {
+    return c.json({ error: 'Not found' }, 404);
+  }
   const limit = pageLimit(c.req.query('limit'), 50, 100);
   // "Load older": only mail before this time. A thread can reappear on a
   // later page (its older messages); the dashboard keeps the first copy.
@@ -243,7 +292,17 @@ app.get('/inbox/messages', async (c) => {
   const inbound = await (
     addressId
       ? c.env.DB.prepare(THREAD_LIST_ADDRESS).bind(addressId, before, THREAD_SCAN)
-      : c.env.DB.prepare(THREAD_LIST_ALL).bind(before, THREAD_SCAN)
+      : c.env.DB.prepare(
+          scope.mode === 'only'
+            ? THREAD_LIST_MINE
+            : scope.addressIds.length
+              ? THREAD_LIST_NOT_PRIVATE
+              : THREAD_LIST_ALL
+        ).bind(
+          ...(scope.mode === 'only' || scope.addressIds.length
+            ? [before, JSON.stringify(scope.addressIds), THREAD_SCAN]
+            : [before, THREAD_SCAN])
+        )
   ).all<InboundListRow>();
 
   /* Our replies inside these threads: they move a thread's "last activity"
@@ -335,7 +394,8 @@ app.get('/inbox/messages', async (c) => {
   /* Threads STARTED from the Inbox (dashboard-composed: api_key_id NULL, not
    * a reply) show as sent rows until the first answer arrives - after that
    * the thread row (rooted at this same id) represents the conversation. */
-  const sentFilter = addressId ? 'AND a.id = ?' : '';
+  const sentScope = scopeSql('a.id', scope, 'id');
+  const sentFilter = addressId ? 'AND a.id = ?' : `AND ${sentScope.sql}`;
   const sentRows = await c.env.DB.prepare(
     `SELECT m.id, a.id AS address_id, m.from_email, m.to_json, m.subject, m.status, m.created_at
      FROM messages m
@@ -346,7 +406,7 @@ app.get('/inbox/messages', async (c) => {
        AND NOT EXISTS (SELECT 1 FROM inbox_messages im WHERE im.reply_to_message_id = m.id)
      ORDER BY m.created_at DESC LIMIT ?`
   )
-    .bind(...(addressId ? [addressId, before, limit] : [before, limit]))
+    .bind(...(addressId ? [addressId, before, limit] : [sentScope.bind, before, limit]))
     .all<{
       id: string;
       address_id: string;
@@ -406,11 +466,30 @@ app.get('/inbox/messages', async (c) => {
 
 app.get('/inbox/conversations/:id', async (c) => {
   const seed = c.req.param('id');
-  const seedTable = seed.startsWith('inb') ? 'inbox_messages' : 'messages';
-  const seedRow = await c.env.DB.prepare(`SELECT thread_id FROM ${seedTable} WHERE id = ?`)
-    .bind(seed)
-    .first<{ thread_id: string | null }>();
+  const seedRow = seed.startsWith('inb')
+    ? await c.env.DB.prepare(
+        'SELECT thread_id, address_id, NULL AS from_email FROM inbox_messages WHERE id = ?'
+      )
+        .bind(seed)
+        .first<{ thread_id: string | null; address_id: string | null; from_email: string | null }>()
+    : await c.env.DB.prepare(
+        'SELECT thread_id, NULL AS address_id, from_email FROM messages WHERE id = ?'
+      )
+        .bind(seed)
+        .first<{
+          thread_id: string | null;
+          address_id: string | null;
+          from_email: string | null;
+        }>();
   if (!seedRow) return c.json({ error: 'Not found' }, 404);
+  // The message asked for must itself be one this person may see.
+  const seedVisible = seed.startsWith('inb')
+    ? await canOpenAddress(c, seedRow.address_id)
+    : await canSeeFrom(c, seedRow.from_email);
+  if (!seedVisible) return c.json({ error: 'Not found' }, 404);
+  const scope = await mailScope(c);
+  const outScope = scopeSql('from_email', scope, 'email');
+  const inScope = scopeSql('address_id', scope, 'id');
   const threadId = seedRow.thread_id ?? seed;
 
   const loadBody = async (
@@ -430,21 +509,26 @@ app.get('/inbox/conversations/:id', async (c) => {
     }
   };
 
+  /* A thread can span mailboxes (someone answers alex@'s mail by writing
+   * to support@). Only messages of mailboxes this person may open show:
+   * inbound by address, outbound by the address it was sent from. */
   const outbound = (
     await c.env.DB.prepare(
-      `SELECT id, from_email, to_json, subject, status, body_r2_key, created_at, sent_at
-       FROM messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT 50`
+      `SELECT id, from_email, to_json, subject, status, body_r2_key, created_at, sent_at, sent_by
+       FROM messages WHERE thread_id = ? AND ${outScope.sql}
+       ORDER BY created_at DESC LIMIT 50`
     )
-      .bind(threadId)
+      .bind(threadId, outScope.bind)
       .all<Record<string, unknown>>()
   ).results.reverse(); // the newest 50, oldest first
   const inbound = (
     await c.env.DB.prepare(
       `SELECT id, address_id, from_email, from_name, reply_to_email, to_email, subject, body_r2_key,
               reply_to_message_id, read_at, created_at
-       FROM inbox_messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT 50`
+       FROM inbox_messages WHERE thread_id = ? AND ${inScope.sql}
+       ORDER BY created_at DESC LIMIT 50`
     )
-      .bind(threadId)
+      .bind(threadId, inScope.bind)
       .all<Record<string, unknown>>()
   ).results.reverse(); // the newest 50, oldest first
 
@@ -470,6 +554,8 @@ app.get('/inbox/conversations/:id', async (c) => {
           to: JSON.parse((r.to_json as string) ?? '[]') as string[],
           subject: r.subject as string,
           status: r.status as string,
+          /** Who sent it from the dashboard or an inbox key ("Kai replied"). */
+          sent_by: (r.sent_by as string | null) ?? null,
           text: body.text,
           html: body.html,
           attachments: (body.attachments ?? []).map(({ key: _k, ...meta }, index) => ({
@@ -510,7 +596,7 @@ app.get('/inbox/conversations/:id', async (c) => {
   const addressRow = ourAddress
     ? await c.env.DB.prepare(
         `SELECT a.id FROM inbox_addresses a JOIN domains d ON d.id = a.domain_id
-         WHERE a.local_part || '@' || d.name = ?`
+         WHERE lower(a.local_part || '@' || d.name) = lower(?)`
       )
         .bind(ourAddress)
         .first<{ id: string }>()
@@ -562,7 +648,9 @@ app.get('/inbox/messages/:id', async (c) => {
       read_at: number | null;
       created_at: number;
     }>();
-  if (!row) return c.json({ error: 'Not found' }, 404);
+  if (!row || !(await canOpenAddress(c, row.address_id))) {
+    return c.json({ error: 'Not found' }, 404);
+  }
 
   const body = row.body_r2_key ? await c.env.BODIES.get(row.body_r2_key) : null;
   const content = body
@@ -573,14 +661,16 @@ app.get('/inbox/messages/:id', async (c) => {
       } | null) ?? { html: null, text: null, attachments: [] })
     : { html: null, text: null, attachments: [] };
 
-  /* Parent outbound send, for the thread view. */
-  const parent = row.reply_to_message_id
+  /* Parent outbound send, for the thread view - only when it was sent from
+   * a mailbox this person may see (it can be another mailbox's mail). */
+  const parentRow = row.reply_to_message_id
     ? await c.env.DB.prepare(
         'SELECT id, subject, status, from_email, to_json, created_at, sent_at FROM messages WHERE id = ?'
       )
         .bind(row.reply_to_message_id)
-        .first()
+        .first<{ from_email: string } & Record<string, unknown>>()
     : null;
+  const parent = parentRow && (await canSeeFrom(c, parentRow.from_email)) ? parentRow : null;
 
   /* Replies we already sent from the dashboard to this inbound mail. */
   const ourReplies = await c.env.DB.prepare(
@@ -614,10 +704,14 @@ app.get('/inbox/messages/:id', async (c) => {
 app.get('/inbox/messages/:id/attachments/:idx', async (c) => {
   const idx = Number(c.req.param('idx'));
   if (!Number.isInteger(idx) || idx < 0 || idx > 19) return c.json({ error: 'Not found' }, 404);
-  const row = await c.env.DB.prepare('SELECT body_r2_key FROM inbox_messages WHERE id = ?')
+  const row = await c.env.DB.prepare(
+    'SELECT address_id, body_r2_key FROM inbox_messages WHERE id = ?'
+  )
     .bind(c.req.param('id'))
-    .first<{ body_r2_key: string | null }>();
-  if (!row?.body_r2_key) return c.json({ error: 'Not found' }, 404);
+    .first<{ address_id: string; body_r2_key: string | null }>();
+  if (!row?.body_r2_key || !(await canOpenAddress(c, row.address_id))) {
+    return c.json({ error: 'Not found' }, 404);
+  }
   const bodyObj = await c.env.BODIES.get(row.body_r2_key);
   if (!bodyObj) return c.json({ error: 'Not found' }, 404);
   const manifest = (
@@ -768,6 +862,9 @@ app.post(
       );
     }
     const input = c.req.valid('json');
+    if (!(await canOpenAddress(c, input.address_id))) {
+      return c.json({ error: 'Address not found' }, 404);
+    }
     const address = await c.env.DB.prepare(
       `SELECT a.local_part, d.id AS d_id, d.name AS domain_name, d.status AS domain_status
        FROM inbox_addresses a JOIN domains d ON d.id = a.domain_id WHERE a.id = ?`
@@ -796,7 +893,7 @@ app.post(
     const key = input.idempotency_key ?? null;
     if (key) {
       const prior = await c.env.DB.prepare(PRIOR_ATTEMPT)
-        .bind(key)
+        .bind(key, c.get('user')!.email)
         .first<{ id: string; status: string }>();
       if (prior) {
         const r = replayAttempt(prior);
@@ -824,8 +921,8 @@ app.post(
 
     const claimed = await c.env.DB.prepare(
       `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
-         subject, body_r2_key, status, idempotency_key, created_at)
-       SELECT ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?, ? ${UNLESS_ATTEMPTED}`
+         subject, body_r2_key, status, idempotency_key, sent_by, created_at)
+       SELECT ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?, ?, ? ${UNLESS_ATTEMPTED}`
     )
       .bind(
         id,
@@ -837,16 +934,18 @@ app.post(
         input.subject,
         bodyKey,
         key,
+        c.get('user')!.email,
         now,
         key,
-        key
+        key,
+        c.get('user')!.email
       )
       .run();
     if (!claimed.meta.changes) {
       // A concurrent attempt with the same key got in first.
       await c.env.BODIES.delete([bodyKey, ...manifest.map((m) => m.key)]).catch(() => undefined);
       const prior = await c.env.DB.prepare(PRIOR_ATTEMPT)
-        .bind(key)
+        .bind(key, c.get('user')!.email)
         .first<{ id: string; status: string }>();
       const r = prior
         ? replayAttempt(prior)
@@ -936,7 +1035,9 @@ app.post(
         domain_name: string;
         domain_status: string;
       }>();
-    if (!inbound) return c.json({ error: 'Not found' }, 404);
+    if (!inbound || !(await canOpenAddress(c, inbound.address_id))) {
+      return c.json({ error: 'Not found' }, 404);
+    }
     if (inbound.domain_status !== 'active') {
       return c.json({ error: `${inbound.domain_name} is not active - activate it to reply` }, 409);
     }
@@ -974,7 +1075,7 @@ app.post(
     const key = input.idempotency_key ?? null;
     if (key) {
       const prior = await c.env.DB.prepare(PRIOR_ATTEMPT)
-        .bind(key)
+        .bind(key, c.get('user')!.email)
         .first<{ id: string; status: string }>();
       if (prior) {
         const r = replayAttempt(prior);
@@ -993,8 +1094,8 @@ app.post(
 
     const claimed = await c.env.DB.prepare(
       `INSERT INTO messages (id, thread_id, domain_id, api_key_id, from_email, from_name, to_json, reply_to,
-         subject, body_r2_key, status, in_reply_to_inbox_id, idempotency_key, created_at)
-       SELECT ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?, ?, ? ${UNLESS_ATTEMPTED}`
+         subject, body_r2_key, status, in_reply_to_inbox_id, idempotency_key, sent_by, created_at)
+       SELECT ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 'sending', ?, ?, ?, ? ${UNLESS_ATTEMPTED}`
     )
       .bind(
         id,
@@ -1007,16 +1108,18 @@ app.post(
         bodyKey,
         inbound.id,
         key,
+        c.get('user')!.email,
         now,
         key,
-        key
+        key,
+        c.get('user')!.email
       )
       .run();
     if (!claimed.meta.changes) {
       // A concurrent attempt with the same key got in first.
       await c.env.BODIES.delete([bodyKey, ...manifest.map((m) => m.key)]).catch(() => undefined);
       const prior = await c.env.DB.prepare(PRIOR_ATTEMPT)
-        .bind(key)
+        .bind(key, c.get('user')!.email)
         .first<{ id: string; status: string }>();
       const r = prior
         ? replayAttempt(prior)

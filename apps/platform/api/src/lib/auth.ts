@@ -186,15 +186,131 @@ export function unknownUserHash(): Promise<string> {
 
 /** Signs this user out on every device (the current cookie included). */
 export async function destroyAllSessions(c: Ctx, userId: string): Promise<void> {
-  await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId).run();
+  await endUserSessions(c.env, userId);
   clearSessionCookies(c);
-  // Open live-inbox sockets were authorized by the sessions just removed.
-  if (c.env.INBOX_HUB) {
-    const hub = c.env.INBOX_HUB.get(c.env.INBOX_HUB.idFromName('inbox'));
-    await hub
-      .fetch(new Request('https://inbox-hub/close-all', { method: 'POST' }))
-      .catch(() => undefined);
-  }
+}
+
+/** Ends every session of a user (another user's, when an admin pauses or
+ *  removes them) and closes their live-inbox sockets, which those sessions
+ *  authorized. */
+export async function endUserSessions(env: Bindings, userId: string): Promise<void> {
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId).run();
+  await closeUserSockets(env, userId);
+}
+
+/** Closes a user's live-inbox sockets. Their tab reconnects with whatever
+ *  access they have now - used whenever that access changes. */
+export async function closeUserSockets(env: Bindings, userId: string): Promise<void> {
+  if (!env.INBOX_HUB) return;
+  const hub = env.INBOX_HUB.get(env.INBOX_HUB.idFromName('inbox'));
+  await hub
+    .fetch(
+      new Request('https://inbox-hub/close-user', {
+        method: 'POST',
+        body: JSON.stringify({ user_id: userId }),
+      })
+    )
+    .catch(() => undefined);
+}
+
+/* ── invite and password-reset links ─────────────────────────────────
+ * 32 random bytes in the link; only their SHA-256 is stored, so a leaked
+ * table can't be turned into working links. Each link works once and
+ * expires. A new link for the same purpose cancels the older ones. */
+export const TOKEN_TTL_MS = { invite: 7 * 24 * 3600 * 1000, reset: 2 * 3600 * 1000 } as const;
+export type TokenKind = keyof typeof TOKEN_TTL_MS;
+
+const tokenHash = async (token: string): Promise<string> => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return hex(new Uint8Array(digest));
+};
+
+export async function createUserToken(
+  env: Bindings,
+  userId: string,
+  kind: TokenKind,
+  createdBy: string | null
+): Promise<{ token: string; expiresAt: number }> {
+  const token = `${kind === 'invite' ? 'inv' : 'rst'}_${randomHex(32)}`;
+  const now = Date.now();
+  const expiresAt = now + TOKEN_TTL_MS[kind];
+  await env.DB.batch([
+    env.DB.prepare(
+      'UPDATE user_tokens SET used_at = ? WHERE user_id = ? AND kind = ? AND used_at IS NULL'
+    ).bind(now, userId, kind),
+    env.DB.prepare(
+      `INSERT INTO user_tokens (id, user_id, kind, token_hash, expires_at, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(newId('tok'), userId, kind, await tokenHash(token), expiresAt, createdBy, now),
+  ]);
+  return { token, expiresAt };
+}
+
+export type TokenState =
+  | { ok: true; userId: string; kind: TokenKind; email: string; expiresAt: number }
+  | { ok: false; reason: 'expired' | 'used' | 'invalid' };
+
+/** What a link is for, without using it up. */
+export async function peekUserToken(env: Bindings, token: string): Promise<TokenState> {
+  if (!/^(inv|rst)_[0-9a-f]{64}$/.test(token)) return { ok: false, reason: 'invalid' };
+  const row = await env.DB.prepare(
+    `SELECT t.user_id, t.kind, t.expires_at, t.used_at, u.email, u.status
+     FROM user_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`
+  )
+    .bind(await tokenHash(token))
+    .first<{
+      user_id: string;
+      kind: string;
+      expires_at: number;
+      used_at: number | null;
+      email: string;
+      status: string;
+    }>();
+  if (!row || (row.kind !== 'invite' && row.kind !== 'reset'))
+    return { ok: false, reason: 'invalid' };
+  // A paused person's links don't work; neither does an invite once joined.
+  if (row.status === 'paused') return { ok: false, reason: 'invalid' };
+  if (row.kind === 'invite' && row.status !== 'invited') return { ok: false, reason: 'used' };
+  if (row.used_at) return { ok: false, reason: 'used' };
+  if (row.expires_at < Date.now()) return { ok: false, reason: 'expired' };
+  return {
+    ok: true,
+    userId: row.user_id,
+    kind: row.kind,
+    email: row.email,
+    expiresAt: row.expires_at,
+  };
+}
+
+/** Uses a link up and sets the password it was for. Atomic: of two
+ *  requests with the same link, only one gets through. */
+export async function redeemUserToken(
+  env: Bindings,
+  token: string,
+  password: string
+): Promise<{ ok: true; userId: string } | { ok: false; reason: 'expired' | 'used' | 'invalid' }> {
+  const state = await peekUserToken(env, token);
+  if (!state.ok) return state;
+  const now = Date.now();
+  const claimed = await env.DB.prepare(
+    'UPDATE user_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at >= ?'
+  )
+    .bind(now, await tokenHash(token), now)
+    .run();
+  if (!claimed.meta.changes) return { ok: false, reason: 'used' };
+  const passwordHash = await hashPassword(password);
+  // An invite turns 'invited' into 'active'; a reset never revives a paused
+  // person (the WHERE refuses it). Every older session ends either way.
+  const updated = await env.DB.prepare(
+    state.kind === 'invite'
+      ? "UPDATE users SET password_hash = ?, status = 'active' WHERE id = ? AND status = 'invited'"
+      : "UPDATE users SET password_hash = ? WHERE id = ? AND status = 'active'"
+  )
+    .bind(passwordHash, state.userId)
+    .run();
+  if (!updated.meta.changes) return { ok: false, reason: 'invalid' };
+  await endUserSessions(env, state.userId);
+  return { ok: true, userId: state.userId };
 }
 
 /** Nightly: expired sessions and stale sign-in counters. */
@@ -225,13 +341,23 @@ export async function sessionUser(c: Ctx): Promise<SessionUser | null> {
   // Sessions created before hashing stored the token itself; the first use
   // moves such a row to the hashed id.
   const row = await c.env.DB.prepare(
-    `SELECT s.id AS sid, u.id, u.email, s.expires_at, s.created_at
+    `SELECT s.id AS sid, u.id, u.email, u.role, u.status, s.expires_at, s.created_at
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id IN (?, ?)`
   )
     .bind(key, read.token)
-    .first<{ sid: string; id: string; email: string; expires_at: number; created_at: number }>();
+    .first<{
+      sid: string;
+      id: string;
+      email: string;
+      role: string;
+      status: string;
+      expires_at: number;
+      created_at: number;
+    }>();
   const now = Date.now();
-  if (!row || row.expires_at < now) return null;
+  // Only active people have sessions; a paused or removed one's are deleted
+  // too, this is the second lock.
+  if (!row || row.expires_at < now || row.status !== 'active') return null;
 
   const expires = Math.min(row.created_at + SESSION_MAX_MS, now + SESSION_IDLE_MS);
   const touch = expires - row.expires_at > SESSION_TOUCH_MS || expires < row.expires_at;
@@ -244,7 +370,7 @@ export async function sessionUser(c: Ctx): Promise<SessionUser | null> {
     );
   }
   if (read.legacy) setSessionCookie(c, read.token);
-  return { id: row.id, email: row.email };
+  return { id: row.id, email: row.email, role: row.role };
 }
 
 export async function requireAuth(
@@ -279,8 +405,8 @@ export async function claim(
   // Only while there is no user yet, checked in the insert itself: two
   // claims racing past isClaimed() above can't both create an operator.
   const res = await c.env.DB.prepare(
-    `INSERT INTO users (id, email, password_hash, created_at)
-     SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)`
+    `INSERT INTO users (id, email, password_hash, role, status, created_at)
+     SELECT ?, ?, ?, 'admin', 'active', ? WHERE NOT EXISTS (SELECT 1 FROM users)`
   )
     .bind(userId, input.email.toLowerCase(), await hashPassword(input.password), Date.now())
     .run();

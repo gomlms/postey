@@ -6,6 +6,15 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Added
+
+- Members: invite people to your Postey. A member is an employee with their own mailbox (like sam@yourdomain.com) and signs in with it; the invite and any password-reset link go to their personal email. Members see only their own mail and the shared inboxes you give them, never your domains, email log, templates, suppressions, webhooks or settings. A member's own mailbox is private from admins too: it isn't in the admin inbox or email log, admin API keys and MCP can't read it or send from it, and no webhooks fire for it. Admins manage everything else, and there is always at least one.
+- Shared inboxes: on a domain's page, pick which members can open an address like support@. They reply as that address, every reply shows who sent it ("kai@… replied"), and taking access away works instantly.
+- Inbox keys: members can create API keys for AI clients that read and reply to their mail through the Replies API and the MCP server (five inbox tools), for all their mailboxes or just one. Inbox keys can't send new email or reach anything else, and stop working when the member is paused or removed.
+- Members page: invite (with a copyable link when the email doesn't arrive), send a new invite or a password-reset link, make admin, pause and resume, remove. Pausing or removing signs the person out everywhere at once.
+- Change password, for everyone, from the account menu. Invite and reset pages ask for the password twice.
+- The email log shows who sent each message from the dashboard or an inbox key.
+
 ## 0.0.59 - 2026-10-06
 
 ### Changed

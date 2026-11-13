@@ -14,6 +14,8 @@ import {
   destroyAllSessions,
   destroySession,
   isClaimed,
+  peekUserToken,
+  redeemUserToken,
   takeLoginAttempt,
   requireAuth,
   sessionUser,
@@ -25,6 +27,8 @@ import { resourcesRoute } from './routes/resources';
 import { domainsRoute } from './routes/domains';
 import { messagesRoute } from './routes/messages';
 import { inboxRoute } from './routes/inbox';
+import { membersRoute, accountRoute } from './routes/members';
+import { mailScope, memberGate } from './lib/access';
 import { runBackup } from './lib/backup';
 import { flagStuckSends, pruneHistory } from './lib/retention';
 import { resumeInboxPurges } from './lib/inbox-purge';
@@ -48,7 +52,11 @@ app.get('/api/claim-status', async (c) => {
  * signed-in dashboard only: before sign-in they'd tell anyone which
  * account and release this is. The sign-in page needs none of it. */
 app.get('/api/config', async (c) => {
-  if (!(await sessionUser(c))) return c.json({ error: 'Unauthorized' }, 401);
+  const user = await sessionUser(c);
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+  // Members need the send URL for their inbox keys and nothing else: the
+  // account, instance and version are an admin's business.
+  if (user.role !== 'admin') return c.json({ sendUrl: c.env.SEND_URL ?? null });
   return c.json({
     sendUrl: c.env.SEND_URL ?? null,
     sendingDomain: c.env.SENDING_DOMAIN ?? null,
@@ -147,15 +155,19 @@ app.post(
         429
       );
     }
-    const user = await c.env.DB.prepare('SELECT id, password_hash FROM users WHERE email = ?')
+    const user = await c.env.DB.prepare(
+      'SELECT id, password_hash, status FROM users WHERE email = ?'
+    )
       .bind(email)
-      .first<{ id: string; password_hash: string }>();
+      .first<{ id: string; password_hash: string; status: string }>();
     // Same error, and the same PBKDF2 cost, either way - never reveal which
-    // half was wrong or whether the email exists.
-    const ok = await verifyPassword(password, user?.password_hash ?? (await unknownUserHash()));
-    if (!user || !ok) return c.json({ error: 'Invalid email or password' }, 401);
+    // half was wrong, whether the email exists, or whether the person is
+    // invited-but-not-joined or paused. Only active people sign in.
+    const usable = user && user.status === 'active' && user.password_hash ? user : null;
+    const ok = await verifyPassword(password, usable?.password_hash ?? (await unknownUserHash()));
+    if (!usable || !ok) return c.json({ error: 'Invalid email or password' }, 401);
     await clearLoginAttempts(c.env, ip, email);
-    await createSession(c, user.id);
+    await createSession(c, usable.id);
     return c.json({ data: { ok: true } });
   }
 );
@@ -178,28 +190,78 @@ app.get('/api/me', async (c) => {
   return c.json({ data: user });
 });
 
+/* ── invite and password-reset links (no session) ────────────────────
+ * The link's token is the credential: 32 random bytes, stored hashed,
+ * single use, expiring. Attempts are throttled per IP like sign-in. */
+const tokenParam = (c: { req: { param(k: string): string } }): string => c.req.param('token');
+
+app.get('/api/invites/:token', async (c) => {
+  const ip = c.req.header('cf-connecting-ip') ?? 'unknown';
+  const wait = await takeLoginAttempt(c.env, ip, 'link');
+  if (wait > 0) return c.json({ error: `Too many attempts. Try again in ${wait} min.` }, 429);
+  const state = await peekUserToken(c.env, tokenParam(c));
+  if (!state.ok) return c.json({ data: { ok: false, reason: state.reason } });
+  return c.json({
+    data: { ok: true, kind: state.kind, email: state.email, expires_at: state.expiresAt },
+  });
+});
+
+app.post(
+  '/api/invites/:token',
+  validate('json', z.object({ password: z.string().min(10).max(256) })),
+  async (c) => {
+    const ip = c.req.header('cf-connecting-ip') ?? 'unknown';
+    const wait = await takeLoginAttempt(c.env, ip, 'link');
+    if (wait > 0) return c.json({ error: `Too many attempts. Try again in ${wait} min.` }, 429);
+    const result = await redeemUserToken(c.env, tokenParam(c), c.req.valid('json').password);
+    if (!result.ok) {
+      const why = {
+        expired: 'This link has expired. Ask your admin for a new one.',
+        used: 'This link was already used. Sign in instead.',
+        invalid: 'This link is not valid.',
+      }[result.reason];
+      return c.json({ error: why, reason: result.reason }, 410);
+    }
+    await createSession(c, result.userId);
+    return c.json({ data: { ok: true } });
+  }
+);
+
 /* ── authenticated dashboard API ─────────────────────────────────── */
 
 app.use('/api/*', requireAuth);
+// Members may reach only the inbox, their own keys and their password.
+app.use('/api/*', memberGate);
 
 /* Live inbox updates: the browser's WebSocket is handed to the instance's
  * InboxHub object. Session-authenticated like everything else under /api. */
-app.get('/api/inbox/live', (c) => {
+app.get('/api/inbox/live', async (c) => {
   if (!c.env.INBOX_HUB) {
     return c.json({ error: 'Live updates need an update from postey.app.' }, 501);
   }
   if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {
     return c.json({ error: 'Expected WebSocket upgrade' }, 426);
   }
+  const user = c.get('user')!;
+  const scope = await mailScope(c);
+  // Who this socket belongs to and what it may see, set here and never
+  // taken from the browser: the header is overwritten, not merged.
+  const headers = new Headers(c.req.raw.headers);
+  headers.set(
+    'X-Postey-Scope',
+    JSON.stringify({ user_id: user.id, mode: scope.mode, addresses: scope.addressIds })
+  );
   const stub = c.env.INBOX_HUB.get(c.env.INBOX_HUB.idFromName('inbox'));
-  return stub.fetch(new Request('https://inbox-hub/connect', c.req.raw));
+  return stub.fetch(new Request('https://inbox-hub/connect', { method: 'GET', headers }));
 });
 
 const routes = app
   .route('/api', messagesRoute)
   .route('/api', domainsRoute)
   .route('/api', resourcesRoute)
-  .route('/api', inboxRoute);
+  .route('/api', inboxRoute)
+  .route('/api', membersRoute)
+  .route('/api', accountRoute);
 
 /* Unmatched non-API paths are SPA routes: serve the assets fallback. */
 app.notFound((c) => {

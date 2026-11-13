@@ -21,8 +21,15 @@ export type Bindings = {
   INBOX_HUB?: DurableObjectNamespace;
 };
 
-export type SessionUser = { id: string; email: string };
+export type SessionUser = {
+  id: string;
+  email: string;
+  /** 'admin' sees and manages everything; anything else is a member. */
+  role: string;
+};
 
 export type Variables = {
   user?: SessionUser;
+  /** A member's mailboxes, loaded once per request (lib/access.ts). */
+  access?: import('./lib/access').MailScope;
 };

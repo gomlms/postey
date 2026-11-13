@@ -258,8 +258,19 @@ const rpcError = (id: unknown, code: number, message: string): object => ({
 });
 const rpcResult = (id: unknown, result: unknown): object => ({ jsonrpc: '2.0', id, result });
 
-export function mcpHandler(dispatch: Dispatch, version: () => string) {
+/**
+ * `visibleTools` names the tools this caller is offered (null = all). It
+ * only shapes what the client sees: every tool still goes through the REST
+ * route, where the key's own restrictions are enforced.
+ */
+export function mcpHandler(
+  dispatch: Dispatch,
+  version: () => string,
+  visibleTools: (c: Ctx) => string[] | null = () => null
+) {
   return async (c: Ctx): Promise<Response> => {
+    const allowed = visibleTools(c);
+    const offered = allowed ? TOOLS.filter((t) => allowed.includes(t.name)) : TOOLS;
     let msg: { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
     try {
       msg = await c.req.json();
@@ -288,7 +299,7 @@ export function mcpHandler(dispatch: Dispatch, version: () => string) {
       case 'tools/list':
         return c.json(
           rpcResult(id, {
-            tools: TOOLS.map((t) => ({
+            tools: offered.map((t) => ({
               name: t.name,
               description: t.description,
               inputSchema: t.inputSchema,
@@ -296,7 +307,7 @@ export function mcpHandler(dispatch: Dispatch, version: () => string) {
           })
         );
       case 'tools/call': {
-        const tool = TOOLS.find((t) => t.name === params?.name);
+        const tool = offered.find((t) => t.name === params?.name);
         if (!tool) return c.json(rpcError(id, -32602, `Unknown tool: ${String(params?.name)}`));
         const args = (params?.arguments ?? {}) as Record<string, unknown>;
         const required = (tool.inputSchema.required ?? []) as string[];

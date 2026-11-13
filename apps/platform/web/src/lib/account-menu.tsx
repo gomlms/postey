@@ -6,6 +6,7 @@ import {
   ChevronUp,
   CircleAlert,
   ExternalLink,
+  KeyRound,
   LogOut,
   RefreshCw,
   ScrollText,
@@ -14,7 +15,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import { api } from './api';
-import { Layer, useEscapeLayer, useFocusTrap } from './ui';
+import { ErrorNote, Field, Input, Layer, Modal, useEscapeLayer, useFocusTrap } from './ui';
 import {
   changelogUrl,
   destroyUrl,
@@ -31,15 +32,23 @@ import {
  * destroy only appear on wizard-deployed instances - on a dev or hand-deployed
  * build the menu is the email, release notes, and sign out.
  */
-export function AccountMenu({ email }: { email: string | undefined }): ReactElement {
+export function AccountMenu({
+  email,
+  admin,
+}: {
+  email: string | undefined;
+  /** Members get no instance items (updates, release notes, destroy). */
+  admin: boolean;
+}): ReactElement {
   const [open, setOpen] = useState(false);
   const [destroyOpen, setDestroyOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const config = useInstanceConfig();
   const latest = useLatestVersion();
   const checkForUpdates = useCheckForUpdates();
-  const wizardDeployed = Boolean(config?.version && config.deployInstanceId);
+  const wizardDeployed = admin && Boolean(config?.version && config.deployInstanceId);
 
   type CheckState =
     | { kind: 'idle' }
@@ -110,6 +119,7 @@ export function AccountMenu({ email }: { email: string | undefined }): ReactElem
   return (
     <div ref={wrapRef} className="relative">
       {destroyOpen && <DestroyDialog onClose={() => setDestroyOpen(false)} />}
+      {passwordOpen && <PasswordDialog onClose={() => setPasswordOpen(false)} />}
 
       {open && (
         <div
@@ -118,11 +128,15 @@ export function AccountMenu({ email }: { email: string | undefined }): ReactElem
         >
           <div className="-mx-1.5 -mt-1.5 mb-1.5 rounded-t-[14px] border-b border-line-soft bg-paper px-3 py-2.5">
             <p className="truncate text-[12.5px] font-semibold text-ink">{email}</p>
-            <p className="mt-1 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-soft">
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />
-              {config?.version ? `v${config.version}` : 'dev'}
-              {statusText && <span> · {statusText}</span>}
-            </p>
+            {admin ? (
+              <p className="mt-1 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-soft">
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />
+                {config?.version ? `v${config.version}` : 'dev'}
+                {statusText && <span> · {statusText}</span>}
+              </p>
+            ) : (
+              <p className="mt-1 text-[11px] text-ink-soft">Member</p>
+            )}
           </div>
 
           {wizardDeployed && (
@@ -134,18 +148,33 @@ export function AccountMenu({ email }: { email: string | undefined }): ReactElem
             />
           )}
 
-          <a
-            href={changelogUrl}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
             role="menuitem"
             className={plain}
-            onClick={() => setOpen(false)}
+            onClick={() => {
+              setOpen(false);
+              setPasswordOpen(true);
+            }}
           >
-            <ScrollText className="h-[15px] w-[15px] shrink-0 text-ink-soft" />
-            Release notes
-            <span className="ml-auto font-mono text-[10px] text-ink-soft/70">↗</span>
-          </a>
+            <KeyRound className="h-[15px] w-[15px] shrink-0 text-ink-soft" />
+            Change password
+          </button>
+
+          {admin && (
+            <a
+              href={changelogUrl}
+              target="_blank"
+              rel="noreferrer"
+              role="menuitem"
+              className={plain}
+              onClick={() => setOpen(false)}
+            >
+              <ScrollText className="h-[15px] w-[15px] shrink-0 text-ink-soft" />
+              Release notes
+              <span className="ml-auto font-mono text-[10px] text-ink-soft/70">↗</span>
+            </a>
+          )}
 
           {wizardDeployed && (
             <>
@@ -208,6 +237,103 @@ export function AccountMenu({ email }: { email: string | undefined }): ReactElem
         />
       </button>
     </div>
+  );
+}
+
+/** Change your own password. The current one is required; every other
+ *  session ends, this one stays signed in. */
+function PasswordDialog({ onClose }: { onClose: () => void }): ReactElement {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [done, setDone] = useState(false);
+  const mismatch = confirm.length > 0 && confirm !== next;
+  const ready = current.length > 0 && next.length >= 10 && confirm === next && !busy;
+
+  const submit = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!ready) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.post('/api/account/password', { current, next });
+      setDone(true);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="Change password" onClose={onClose}>
+      {done ? (
+        <div className="space-y-4">
+          <p className="text-sm text-ink">
+            Password changed. Your other devices were signed out; this one stays signed in.
+          </p>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-[10px] bg-accent px-4 py-2 text-[13px] font-semibold text-white transition hover:bg-accent-deep"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={(e) => void submit(e)} className="space-y-4">
+          <Field label="Current password">
+            <Input
+              type="password"
+              autoComplete="current-password"
+              value={current}
+              onChange={(e) => setCurrent(e.target.value)}
+              autoFocus
+            />
+          </Field>
+          <Field label="New password">
+            <Input
+              type="password"
+              autoComplete="new-password"
+              value={next}
+              onChange={(e) => setNext(e.target.value)}
+              placeholder="At least 10 characters"
+            />
+          </Field>
+          <Field label="Confirm new password">
+            <Input
+              type="password"
+              autoComplete="new-password"
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+            />
+          </Field>
+          {mismatch && <p className="text-xs text-bad">The passwords don&apos;t match.</p>}
+          <p className="text-xs text-ink-soft">Your other devices get signed out.</p>
+          <ErrorNote error={error} />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-[10px] border border-line bg-card px-4 py-2 text-[13px] font-medium text-ink transition hover:bg-paper"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!ready}
+              className="rounded-[10px] bg-accent px-4 py-2 text-[13px] font-semibold text-white transition hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {busy ? 'Saving…' : 'Change password'}
+            </button>
+          </div>
+        </form>
+      )}
+    </Modal>
   );
 }
 

@@ -12,6 +12,7 @@ import {
   type WebhookEvent,
   likeContains,
 } from '@postey/shared';
+import { canOpenAddress, isAdmin } from '../lib/access';
 import type { Bindings, Variables } from '../types';
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -38,12 +39,25 @@ app.get('/counts', async (c) => {
 
 /* ── api keys ────────────────────────────────────────────────────── */
 
+/* Admins see every key, with its owner. A member sees only their own,
+ * and can only make inbox keys: the inbox routes of their own mailboxes,
+ * optionally narrowed to one of them. */
 app.get('/keys', async (c) => {
+  const mine = isAdmin(c) ? null : c.get('user')!.id;
   const rows = await c.env.DB.prepare(
-    `SELECT k.id, k.name, k.key_prefix, k.domain_id, d.name AS domain_name,
-            k.last_used_at, k.created_at, k.revoked_at
-     FROM api_keys k LEFT JOIN domains d ON d.id = k.domain_id ORDER BY k.created_at DESC`
-  ).all();
+    `SELECT k.id, k.name, k.key_prefix, k.domain_id, d.name AS domain_name, k.scope,
+            k.address_id, lower(a.local_part || '@' || ad.name) AS address,
+            u.email AS owner_email, k.last_used_at, k.created_at, k.revoked_at
+     FROM api_keys k
+     LEFT JOIN domains d ON d.id = k.domain_id
+     LEFT JOIN inbox_addresses a ON a.id = k.address_id
+     LEFT JOIN domains ad ON ad.id = a.domain_id
+     LEFT JOIN users u ON u.id = k.user_id
+     WHERE ?1 IS NULL OR k.user_id = ?1
+     ORDER BY k.created_at DESC`
+  )
+    .bind(mine)
+    .all();
   return c.json({ data: rows.results });
 });
 
@@ -51,10 +65,24 @@ app.post(
   '/keys',
   validate(
     'json',
-    z.object({ name: z.string().min(1).max(100), domain_id: z.string().max(64).optional() })
+    z.object({
+      name: z.string().min(1).max(100),
+      domain_id: z.string().max(64).optional(),
+      address_id: z.string().max(64).optional(),
+    })
   ),
   async (c) => {
-    const { name, domain_id } = c.req.valid('json');
+    const { name, domain_id, address_id } = c.req.valid('json');
+    const admin = isAdmin(c);
+    if (admin && address_id) {
+      return c.json({ error: 'Admin keys use the whole API; address_id is for inbox keys' }, 422);
+    }
+    if (!admin && domain_id) {
+      return c.json({ error: 'Inbox keys follow your mailboxes; pick one with address_id' }, 422);
+    }
+    if (!admin && address_id && !(await canOpenAddress(c, address_id))) {
+      return c.json({ error: 'Unknown mailbox' }, 422);
+    }
     if (domain_id) {
       const domain = await c.env.DB.prepare('SELECT id FROM domains WHERE id = ?')
         .bind(domain_id)
@@ -64,7 +92,8 @@ app.post(
     const plaintext = `pk_live_${randomHex(20)}`;
     const id = newId('key');
     await c.env.DB.prepare(
-      'INSERT INTO api_keys (id, name, key_hash, key_prefix, domain_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      `INSERT INTO api_keys (id, name, key_hash, key_prefix, domain_id, user_id, scope, address_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         id,
@@ -72,19 +101,24 @@ app.post(
         await sha256Hex(plaintext),
         plaintext.slice(0, 12),
         domain_id ?? null,
+        c.get('user')!.id,
+        admin ? 'full' : 'inbox',
+        admin ? null : (address_id ?? null),
         Date.now()
       )
       .run();
     // The plaintext key travels to the browser exactly once, here.
-    return c.json({ data: { id, name, key: plaintext } });
+    return c.json({ data: { id, name, key: plaintext, scope: admin ? 'full' : 'inbox' } });
   }
 );
 
 app.delete('/keys/:id', async (c) => {
+  // A member revokes only their own keys; an admin any key.
+  const mine = isAdmin(c) ? null : c.get('user')!.id;
   const { meta } = await c.env.DB.prepare(
-    'UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL'
+    'UPDATE api_keys SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL AND (?3 IS NULL OR user_id = ?3)'
   )
-    .bind(Date.now(), c.req.param('id'))
+    .bind(Date.now(), c.req.param('id'), mine)
     .run();
   if (!meta.changes) return c.json({ error: 'Not found' }, 404);
   return c.json({ data: { ok: true } });

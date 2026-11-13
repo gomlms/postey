@@ -2,12 +2,15 @@ import { pageLimit, contentDisposition, likeContains } from '@postey/shared';
 /** Email log + overview stats. */
 import { Hono } from 'hono';
 import { lastBackup } from '../lib/backup';
+import { canSeeFrom, mailScope, scopeSql } from '../lib/access';
 import type { Bindings, Variables } from '../types';
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 app.get('/overview', async (c) => {
   const now = Date.now();
+  // The problem list names recipients: not for members' own mailboxes.
+  const recent = scopeSql('from_email', await mailScope(c), 'email');
   const dayStart = new Date().toISOString().slice(0, 10);
   const since7d = now - 7 * 86_400_000;
   const since14d = now - 14 * 86_400_000;
@@ -54,9 +57,10 @@ app.get('/overview', async (c) => {
       `SELECT id, to_json, status, error_code, error_message, created_at
          FROM messages
          WHERE status IN ('bounced', 'failed', 'rejected', 'complained') AND created_at > ?
+           AND ${recent.sql}
          ORDER BY created_at DESC LIMIT 5`
     )
-      .bind(since7d)
+      .bind(since7d, recent.bind)
       .all<{
         id: string;
         to_json: string;
@@ -126,6 +130,10 @@ function messageFilters(c: { req: { query: (k: string) => string | undefined } }
 // chips can always show every bucket).
 app.get('/messages/status-counts', async (c) => {
   const { where, binds } = messageFilters(c);
+  // Mail sent from a member's own mailbox isn't in an admin's log.
+  const own = scopeSql('m.from_email', await mailScope(c), 'email');
+  where.push(own.sql);
+  binds.push(own.bind);
   const rows = await c.env.DB.prepare(
     `SELECT status, COUNT(*) AS n FROM messages m ${where.length ? `WHERE ${where.join(' AND ')}` : ''} GROUP BY status`
   )
@@ -144,6 +152,10 @@ app.get('/messages', async (c) => {
   const beforeId = c.req.query('before_id');
   const status = c.req.query('status');
   const { where, binds } = messageFilters(c);
+  // Mail sent from a member's own mailbox isn't in an admin's log.
+  const own = scopeSql('m.from_email', await mailScope(c), 'email');
+  where.push(own.sql);
+  binds.push(own.bind);
   if (beforeId) {
     where.unshift('(m.created_at < ? OR (m.created_at = ? AND m.id < ?))');
     binds.unshift(before, before, beforeId);
@@ -158,7 +170,7 @@ app.get('/messages', async (c) => {
   binds.push(limit);
   const rows = await c.env.DB.prepare(
     `SELECT m.id, m.from_email, m.from_name, m.to_json, m.subject, m.status, m.error_code,
-            m.template_id, m.created_at, m.completed_at,
+            m.template_id, m.created_at, m.completed_at, m.sent_by,
             (SELECT COUNT(*) FROM message_recipients r WHERE r.message_id = m.id) AS recipient_count
      FROM messages m WHERE ${where.join(' AND ')}
      ORDER BY m.created_at DESC, m.id DESC LIMIT ?`
@@ -179,7 +191,9 @@ app.get('/messages/:id', async (c) => {
   const message = await c.env.DB.prepare('SELECT * FROM messages WHERE id = ?')
     .bind(id)
     .first<Record<string, unknown>>();
-  if (!message) return c.json({ error: 'Not found' }, 404);
+  if (!message || !(await canSeeFrom(c, message.from_email as string))) {
+    return c.json({ error: 'Not found' }, 404);
+  }
   const [recipients, events] = await Promise.all([
     c.env.DB.prepare(
       'SELECT address, kind, status, error, updated_at FROM message_recipients WHERE message_id = ?'
@@ -214,10 +228,15 @@ app.get('/messages/:id/attachments/:idx', async (c) => {
   const id = c.req.param('id');
   const idx = Number(c.req.param('idx'));
   if (!Number.isInteger(idx) || idx < 0 || idx > 9) return c.json({ error: 'Not found' }, 404);
-  const message = await c.env.DB.prepare('SELECT body_r2_key FROM messages WHERE id = ?')
+  const message = await c.env.DB.prepare(
+    'SELECT from_email, body_r2_key FROM messages WHERE id = ?'
+  )
     .bind(id)
-    .first<{ body_r2_key: string | null }>();
-  if (!message?.body_r2_key) return c.json({ error: 'Not found' }, 404);
+    .first<{ from_email: string; body_r2_key: string | null }>();
+  // Members reach this only for mail sent from a mailbox they may open.
+  if (!message?.body_r2_key || !(await canSeeFrom(c, message.from_email))) {
+    return c.json({ error: 'Not found' }, 404);
+  }
   const bodyObj = await c.env.BODIES.get(message.body_r2_key);
   if (!bodyObj) return c.json({ error: 'Not found' }, 404);
   const manifest = (

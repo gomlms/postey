@@ -28,6 +28,16 @@ import {
   Skeleton,
 } from '@/lib/ui';
 import type { InboxAddressRow } from './__root';
+import { useMe } from '@/lib/me';
+
+/** Who sent an outbound message, as the thread shows it: "You" for your
+ *  own, the sender's address for a teammate's ("kai@… replied"), "You"
+ *  for mail sent before senders were recorded. */
+function useSenderLabel(): (m: ConvMessage) => string {
+  const me = useMe();
+  const mine = me.data?.email.toLowerCase();
+  return (m) => (m.sent_by && m.sent_by.toLowerCase() !== mine ? m.sent_by : 'You');
+}
 
 interface InboxSearch {
   addr?: string;
@@ -82,6 +92,8 @@ interface ConvMessage {
   to: string[];
   subject: string;
   status?: string;
+  /** Who sent it from the dashboard or an inbox key (outbound only). */
+  sent_by?: string | null;
   text: string | null;
   html: string | null;
   attachments: InboxAttachment[];
@@ -217,14 +229,20 @@ function ConversationRow({
 }
 
 function InboxPage(): ReactElement {
-  const { addr, msg, new: creating } = Route.useSearch();
+  const { addr, msg, new: newParam } = Route.useSearch();
   const navigate = useNavigate({ from: '/inbox' });
   const qc = useQueryClient();
+  const me = useMe();
+  const admin = me.data?.role === 'admin';
+  // Only admins add or remove addresses.
+  const creating = admin && newParam;
 
   const addresses = useQuery({
     queryKey: ['inbox-addresses'],
     queryFn: () => api.get<InboxAddressRow[]>('/api/inbox/addresses'),
     staleTime: 30_000,
+    // Members' own mailboxes are private: not in an admin's inbox.
+    select: (rows) => rows.filter((a) => !a.private),
   });
   const pages = useInfiniteQuery({
     queryKey: ['inbox-messages', addr ?? 'all'],
@@ -283,6 +301,11 @@ function InboxPage(): ReactElement {
   const title = selectedAddress
     ? `${selectedAddress.local_part}@${selectedAddress.domain_name}`
     : 'All mail';
+  // A member is told when one of their mailboxes can't send (its domain
+  // stopped sending): only an admin can fix it.
+  const notSending = admin
+    ? []
+    : (addresses.data ?? []).filter((a) => a.domain_status && a.domain_status !== 'active');
 
   const [removing, setRemoving] = useState(false);
   const [composing, setComposing] = useState(false);
@@ -348,6 +371,16 @@ function InboxPage(): ReactElement {
           msg ? 'hidden' : 'flex'
         }`}
       >
+        {notSending.length > 0 && (
+          <p
+            role="status"
+            className="border-b border-bad/20 bg-bad-soft px-4 py-2.5 text-[12px] leading-relaxed text-bad"
+          >
+            <b className="font-semibold">Not working:</b> replies from{' '}
+            {notSending.map((a) => `${a.local_part}@${a.domain_name}`).join(', ')} can&apos;t be
+            sent right now. An admin needs to fix its domain.
+          </p>
+        )}
         <div className="border-b border-line-soft px-4 pt-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
@@ -367,6 +400,9 @@ function InboxPage(): ReactElement {
                     </>
                   )}
                   {messages.data.length} conversation{messages.data.length === 1 ? '' : 's'}
+                  {selectedAddress?.shared_with && selectedAddress.shared_with.length > 0 && (
+                    <> · shared with {selectedAddress.shared_with.join(', ')}</>
+                  )}
                 </p>
               ) : (
                 <Skeleton className="mt-1.5 h-2.5 w-24" />
@@ -382,7 +418,7 @@ function InboxPage(): ReactElement {
                   <SquarePen className="h-3 w-3" /> New
                 </button>
               )}
-              {selectedAddress && (
+              {admin && selectedAddress && (
                 <button
                   type="button"
                   aria-label={`Remove ${title}`}
@@ -482,7 +518,13 @@ function InboxPage(): ReactElement {
             ) : msg || messages.isLoading || addresses.isLoading ? (
               <ThreadSkeleton />
             ) : addresses.data?.length === 0 ? (
-              <SetupCard />
+              admin ? (
+                <SetupCard />
+              ) : (
+                <div className="flex h-full items-center justify-center px-6 text-center text-sm text-ink-soft">
+                  No mailbox yet. Ask an admin to give you one.
+                </div>
+              )
             ) : (
               <div className="flex h-full items-center justify-center">
                 <div className="text-center text-ink-soft">
@@ -963,6 +1005,8 @@ function Message({
   onReply?: () => void;
 }): ReactElement {
   const ourSide = m.kind === 'outbound';
+  const senderLabel = useSenderLabel();
+  const sender = ourSide ? senderLabel(m) : '';
   const cidMap = useMemo(() => {
     const map: Record<string, string> = {};
     for (const a of m.attachments) {
@@ -976,7 +1020,12 @@ function Message({
   const who = (
     <>
       <p className="truncate text-[14px] leading-5 text-ink">
-        <span className="font-semibold">{ourSide ? 'You' : m.from_name || m.from}</span>{' '}
+        <span className="font-semibold">{ourSide ? sender : m.from_name || m.from}</span>{' '}
+        {ourSide && sender !== 'You' && (
+          <span className="mr-1 rounded-full bg-ink-deep px-1.5 py-px text-[10.5px] font-semibold text-cream">
+            replied
+          </span>
+        )}
         <span className="text-[12px] text-ink-soft">
           &lt;{ourSide ? (ourAddress ?? m.from) : m.from}&gt;
         </span>
@@ -993,7 +1042,13 @@ function Message({
       <Avatar
         size="lg"
         side={ourSide ? 'you' : 'them'}
-        label={ourSide ? 'Y' : initialsOf(m.from_name, m.from)}
+        label={
+          ourSide
+            ? sender === 'You'
+              ? 'Y'
+              : initialsOf(null, sender)
+            : initialsOf(m.from_name, m.from)
+        }
       />
       <div className="min-w-0">
         <div className="flex items-start gap-3">
@@ -1047,6 +1102,7 @@ function Message({
 
 function FoldedMessage({ m, onOpen }: { m: ConvMessage; onOpen: () => void }): ReactElement {
   const ourSide = m.kind === 'outbound';
+  const sender = useSenderLabel()(m);
   return (
     <button
       type="button"
@@ -1056,10 +1112,16 @@ function FoldedMessage({ m, onOpen }: { m: ConvMessage; onOpen: () => void }): R
       <Avatar
         size="lg"
         side={ourSide ? 'you' : 'them'}
-        label={ourSide ? 'Y' : initialsOf(m.from_name, m.from)}
+        label={
+          ourSide
+            ? sender === 'You'
+              ? 'Y'
+              : initialsOf(null, sender)
+            : initialsOf(m.from_name, m.from)
+        }
       />
       <span className="min-w-0 truncate text-[13.5px]">
-        <span className="font-semibold text-ink">{ourSide ? 'You' : m.from_name || m.from}</span>
+        <span className="font-semibold text-ink">{ourSide ? sender : m.from_name || m.from}</span>
         <span className="ml-2 text-ink-soft">{snippetOf(m)}</span>
       </span>
       <span className="text-[12px] text-ink-soft" title={fmtTime(m.created_at)}>
@@ -1091,6 +1153,7 @@ function ConversationView({
   backSearch: InboxSearch;
 }): ReactElement {
   const qc = useQueryClient();
+  const admin = useMe().data?.role === 'admin';
   const latestInbound = [...d.messages].reverse().find((m) => m.kind === 'inbound');
   const latestOutbound = [...d.messages].reverse().find((m) => m.kind === 'outbound');
   const root = d.messages[0];
@@ -1321,7 +1384,7 @@ function ConversationView({
           <ArrowLeft className="h-4 w-4" />
         </Link>
         <span className="mx-1 h-5 w-px bg-line-soft md:hidden" />
-        {latestOutbound && (
+        {admin && latestOutbound && (
           <Link
             to="/emails/$id"
             params={{ id: latestOutbound.id }}
@@ -1332,7 +1395,7 @@ function ConversationView({
             <ExternalLink className="h-4 w-4" />
           </Link>
         )}
-        {latestInbound && d.counterpart && (
+        {admin && latestInbound && d.counterpart && (
           <button
             type="button"
             aria-label="Suppress sender"
