@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.60 - 2026-11-13
+
 ### Added
 
 - Members: invite people to your Postey. A member is an employee with their own mailbox (like sam@yourdomain.com) and signs in with it; the invite and any password-reset link go to their personal email. Members see only their own mail and the shared inboxes you give them, never your domains, email log, templates, suppressions, webhooks or settings. A member's own mailbox is private from admins too: it isn't in the admin inbox or email log, admin API keys and MCP can't read it or send from it, and no webhooks fire for it. Admins manage everything else, and there is always at least one.
