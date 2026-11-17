@@ -4,6 +4,9 @@
  * and the setup steps all read a domain's state through this file, so a
  * state has one meaning everywhere.
  */
+import type { Tone } from '@/lib/kit';
+
+export type { Tone };
 
 export interface DomainRow {
   id: string;
@@ -80,8 +83,6 @@ export function placeOf(d: DomainRow, zone?: ZoneInfo | null): Place {
 }
 
 /* ── where each capability stands ──────────────────────────────────── */
-
-export type Tone = 'on' | 'you' | 'checking' | 'bad' | 'off';
 
 /** Where one capability stands, in words a first-time user reads right:
  *  On, Off, Needs setup, Checking…, Not working, Archived. */

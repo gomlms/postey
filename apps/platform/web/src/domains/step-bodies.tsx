@@ -14,19 +14,8 @@ import {
   type AddressRow,
   type SetupDetail,
 } from './model';
-import {
-  Alternative,
-  Btn,
-  Callout,
-  Clicks,
-  Command,
-  Note,
-  OpenLink,
-  Ui,
-  Val,
-  Ways,
-  WorkerName,
-} from './parts';
+import { Btn, OpenLink } from '@/lib/kit';
+import { Alternative, Callout, Clicks, Command, Note, Ui, Val, Ways, WorkerName } from './parts';
 import { firstAddress, type StepKey } from './steps';
 
 interface Action {

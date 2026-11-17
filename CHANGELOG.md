@@ -11,6 +11,7 @@ ships separately and is not listed here.
 - A domain's page has tabs: Sending, Receiving and Mailboxes. Each tab's dot shows where it stands, the page opens on the tab that needs you, and the tab is in the link. The page is now as wide as the other pages.
 - Mailboxes tab: every address on the domain with who can open it. Add an address or remove one right there, without going to the inbox.
 - Sending and Receiving show what happens next beside their Cloudflare steps, and links to what to do once they are on.
+- Members has the same new look as Domains. Each person is a row with their role, what they can open and their status. Adding a member starts with who they are, an employee or an admin, and asks only for what that needs. A person's panel says what each action does before you press it.
 
 ## 0.0.62 - 2026-11-17
 

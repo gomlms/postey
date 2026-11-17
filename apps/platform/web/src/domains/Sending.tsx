@@ -15,13 +15,13 @@ import {
   Card,
   Columns,
   Facts,
-  LaneBadge,
   NextLinks,
   SideCard,
   TextBtn,
   Timeline,
   nextLinkClass,
-} from './parts';
+} from '@/lib/kit';
+import { LaneBadge } from './parts';
 import type { StepContext } from './step-bodies';
 import { StepList } from './StepList';
 import type { SetupStep } from './steps';

@@ -25,13 +25,13 @@ import {
   Columns,
   DOT_GRID,
   Facts,
-  LaneBadge,
   NextLinks,
   SideCard,
   TextBtn,
   Timeline,
   nextLinkClass,
-} from './parts';
+} from '@/lib/kit';
+import { LaneBadge } from './parts';
 import { useJustTurnedOn } from './Sending';
 import type { StepContext } from './step-bodies';
 import { StepList } from './StepList';

@@ -10,7 +10,7 @@ import { Check, TriangleAlert } from 'lucide-react';
 import { api } from '@/lib/api';
 import { Sticker } from '@/lib/stickers';
 import { ErrorNote, Modal } from '@/lib/ui';
-import { Btn, Label } from './parts';
+import { Btn, Label } from '@/lib/kit';
 
 interface Inspect {
   name: string;

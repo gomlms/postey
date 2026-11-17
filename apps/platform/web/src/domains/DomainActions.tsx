@@ -8,7 +8,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { ConfirmDialog, ErrorNote } from '@/lib/ui';
 import type { DomainRow } from './model';
-import { Btn } from './parts';
+import { Btn } from '@/lib/kit';
 
 type Pending = { kind: 'archive' | 'unarchive' | 'delete'; d: DomainRow } | null;
 

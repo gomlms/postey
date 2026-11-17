@@ -18,7 +18,8 @@ import {
   type AddressRow,
   type SetupDetail,
 } from '@/domains/model';
-import { Btn, Callout, EmptyState, PageHead, Tabs } from '@/domains/parts';
+import { Btn, EmptyState, PageHead, Tabs } from '@/lib/kit';
+import { Callout } from '@/domains/parts';
 import { Receiving } from '@/domains/Receiving';
 import { Sending } from '@/domains/Sending';
 import type { StepContext } from '@/domains/step-bodies';

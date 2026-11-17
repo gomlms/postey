@@ -7,7 +7,8 @@ import { Sticker } from '@/lib/stickers';
 import { Empty, Skeleton } from '@/lib/ui';
 import { AddDomain } from '@/domains/AddDomain';
 import { nextStep, placeOf, receivingLane, sendingLane, type DomainRow } from '@/domains/model';
-import { Btn, Card, EmptyState, Label, LaneBadge, PageHead } from '@/domains/parts';
+import { Btn, Card, EmptyState, Label, PageHead } from '@/lib/kit';
+import { LaneBadge } from '@/domains/parts';
 
 /* `?setup=<id>` was the old checklist URL; a domain has its own page now. */
 export const Route = createFileRoute('/domains/')({

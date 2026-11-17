@@ -11,7 +11,7 @@ import { api } from '@/lib/api';
 import { Sticker } from '@/lib/stickers';
 import { Button, ConfirmDialog, ErrorNote, Modal } from '@/lib/ui';
 import type { AddressRow, DomainRow } from './model';
-import { Badge, Btn, Card, EmptyState, Label, TextBtn } from './parts';
+import { Badge, Btn, Card, EmptyState, Label, TextBtn } from '@/lib/kit';
 
 /* ── adding an address ─────────────────────────────────────────────── */
 

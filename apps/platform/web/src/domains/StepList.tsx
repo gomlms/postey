@@ -7,7 +7,8 @@
 import { useState, type ReactElement } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { cfLogin } from './cloudflare';
-import { Label, Val, ViaSwitch, useVia } from './parts';
+import { Label } from '@/lib/kit';
+import { Val, ViaSwitch, useVia } from './parts';
 import { StepBody, type StepContext } from './step-bodies';
 import type { SetupStep, StepState } from './steps';
 
