@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.63 - 2026-11-17
+
 ### Changed
 
 - A domain's page has tabs: Sending, Receiving and Mailboxes. Each tab's dot shows where it stands, the page opens on the tab that needs you, and the tab is in the link. The page is now as wide as the other pages.
