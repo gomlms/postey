@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { api, fmtTime, fmtWhen, fmtSize } from '@/lib/api';
 import { cleanSnippet, EmailBody } from '@/lib/email-view';
-import { LaneChip, receivingLane, type DomainRow } from '@/lib/domains';
+import { receivingLane, type DomainRow } from '@/domains/model';
+import { LaneBadge } from '@/domains/parts';
 import {
   Button,
   ConfirmDialog,
@@ -1627,7 +1628,7 @@ function SetupCard(): ReactElement {
               >
                 {d.name}
               </Link>
-              <LaneChip lane={receivingLane(d)} />
+              <LaneBadge lane={receivingLane(d)} />
             </li>
           ))}
         </ul>

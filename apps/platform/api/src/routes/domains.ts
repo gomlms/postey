@@ -21,6 +21,26 @@ const domainName = z
 
 type Ctx = { env: Bindings };
 
+/** A zone ID Postey already knows for a zone (the deploy wizard stamps one
+ *  for the first domain; every other domain in that zone shares it). It
+ *  feeds the deep links into the zone's Email Routing tabs. */
+async function knownZoneId(env: Bindings, zoneName: string): Promise<string | null> {
+  const row = await env.DB.prepare(
+    'SELECT zone_id FROM domains WHERE zone_name = ? AND zone_id IS NOT NULL LIMIT 1'
+  )
+    .bind(zoneName)
+    .first<{ zone_id: string }>();
+  return row?.zone_id ?? null;
+}
+
+/** Members sign in with their mailbox, so its domain can't lose receiving
+ *  (or be deleted) while they exist. */
+const memberMailboxError = (owners: string[]): string =>
+  `Members sign in with mailboxes on this domain (${owners.join(', ')}). Remove them first.`;
+
+/** `Name <local@domain>` or a bare address: the address part. */
+const fromAddress = (from: string): string => (/<([^<>]+)>\s*$/.exec(from)?.[1] ?? from).trim();
+
 async function loadRows(c: Ctx, id?: string): Promise<DomainView[]> {
   const stmt = id
     ? c.env.DB.prepare(`${DOMAIN_SELECT} WHERE d.id = ?`).bind(id)
@@ -101,18 +121,12 @@ app.post('/domains', validate('json', z.object({ name: domainName })), async (c)
   const name = body.name.toLowerCase();
   const id = newId('dom');
   const facts = await zoneFacts(name);
-  const zoneId = facts
-    ? await c.env.DB.prepare(
-        'SELECT zone_id FROM domains WHERE zone_name = ? AND zone_id IS NOT NULL LIMIT 1'
-      )
-        .bind(facts.zone)
-        .first<{ zone_id: string }>()
-    : null;
+  const zoneId = facts ? await knownZoneId(c.env, facts.zone) : null;
   try {
     await c.env.DB.prepare(
       "INSERT INTO domains (id, name, zone_id, zone_name, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)"
     )
-      .bind(id, name, zoneId?.zone_id ?? null, facts?.zone ?? null, Date.now())
+      .bind(id, name, zoneId, facts?.zone ?? null, Date.now())
       .run();
   } catch (err) {
     if (err instanceof Error && /UNIQUE/i.test(err.message)) {
@@ -139,14 +153,7 @@ app.get('/domains/:id/setup', async (c) => {
       .bind(facts.zone, v.id)
       .run();
   }
-  if (!v.zone_id && v.zone_name) {
-    const known = await c.env.DB.prepare(
-      'SELECT zone_id FROM domains WHERE zone_name = ? AND zone_id IS NOT NULL LIMIT 1'
-    )
-      .bind(v.zone_name)
-      .first<{ zone_id: string }>();
-    if (known) v.zone_id = known.zone_id;
-  }
+  if (!v.zone_id && v.zone_name) v.zone_id = await knownZoneId(c.env, v.zone_name);
   if (v.status !== 'archived') {
     await advance(c.env, v, { userEmail: c.get('user')?.email, dkim: checks?.dkim });
   }
@@ -180,12 +187,7 @@ app.delete('/domains/:id/receiving', async (c) => {
   const id = c.req.param('id');
   const owners = await memberMailboxes(c.env, { domainId: id });
   if (owners.length) {
-    return c.json(
-      {
-        error: `Members sign in with mailboxes on this domain (${owners.join(', ')}). Remove them first.`,
-      },
-      409
-    );
+    return c.json({ error: memberMailboxError(owners) }, 409);
   }
   await purgeAddresses(c.env, { domainId: id });
   // Turning it back on proves routing again: it may have changed meanwhile.
@@ -214,36 +216,29 @@ app.post('/domains/:id/receiving/test', async (c) => {
   return c.json({ data: result.probe });
 });
 
-// Live per-record onboarding checks.
-app.get('/domains/:id/checks', async (c) => {
-  const domain = await c.env.DB.prepare('SELECT name FROM domains WHERE id = ?')
-    .bind(c.req.param('id'))
-    .first<{ name: string }>();
-  if (!domain) return c.json({ error: 'Not found' }, 404);
-  return c.json({ data: await sendingDnsChecks(domain.name) });
-});
-
 /* Explicit activation: Unarchive, and "Try again" after a refused
  * verification send (pending domains are otherwise activated by advance()).
  * Re-checks DNS, then proves the account with a real send. */
 app.post('/domains/:id/activate', async (c) => {
-  const domain = await c.env.DB.prepare('SELECT id, name FROM domains WHERE id = ?')
+  const domain = await c.env.DB.prepare('SELECT id, name, zone_name FROM domains WHERE id = ?')
     .bind(c.req.param('id'))
-    .first<{ id: string; name: string }>();
+    .first<{ id: string; name: string; zone_name: string | null }>();
   if (!domain) return c.json({ error: 'Not found' }, 404);
+  const to = c.get('user')?.email;
+  if (!to) return c.json({ error: 'Sign in again to send the test email' }, 401);
   if (!(await sendingDnsReady(domain.name))) {
     return c.json(
       {
         error:
-          `${domain.name} is not onboarded to Email Sending yet - no cf-bounce DKIM record found. ` +
-          `Onboard it first (Cloudflare dashboard → Email Service → Email Sending → Onboard Domain, ` +
-          `or \`npx wrangler@latest email sending enable ${domain.name}\`), then try again. ` +
-          `DNS can take a few minutes to propagate.`,
+          `${domain.name} isn't in Email Sending yet: no cf-bounce DKIM record found. ` +
+          `Add it (Cloudflare dashboard › Email Service › Email Sending › Onboard Domain, or ` +
+          `\`npx cf@latest email-sending subdomains create -z ${domain.zone_name ?? domain.name} --name ${domain.name}\`), ` +
+          `then try again. DNS can take a few minutes to show up.`,
       },
       409
     );
   }
-  const result = await verifySendingByMail(c.env, domain, c.get('user')?.email ?? '');
+  const result = await verifySendingByMail(c.env, domain, to);
   if (!result.ok) {
     return c.json(
       {
@@ -265,10 +260,24 @@ app.put(
   '/domains/:id',
   validate('json', z.object({ default_from: z.string().max(320).nullable() })),
   async (c) => {
-    const { meta } = await c.env.DB.prepare('UPDATE domains SET default_from = ? WHERE id = ?')
-      .bind(c.req.valid('json').default_from, c.req.param('id'))
-      .run();
-    if (!meta.changes) return c.json({ error: 'Not found' }, 404);
+    const id = c.req.param('id');
+    const from = c.req.valid('json').default_from?.trim() || null;
+    const domain = await c.env.DB.prepare('SELECT name FROM domains WHERE id = ?')
+      .bind(id)
+      .first<{ name: string }>();
+    if (!domain) return c.json({ error: 'Not found' }, 404);
+    // Cloudflare only sends from the domain itself, so a default from any
+    // other domain would fail on every send that uses it.
+    if (
+      from &&
+      !new RegExp(`^[^\\s@<>]+@${domain.name.replace(/\./g, '\\.')}$`, 'i').test(fromAddress(from))
+    ) {
+      return c.json(
+        { error: `Use an address @${domain.name}, like Acme <hello@${domain.name}>` },
+        422
+      );
+    }
+    await c.env.DB.prepare('UPDATE domains SET default_from = ? WHERE id = ?').bind(from, id).run();
     return c.json({ data: { ok: true } });
   }
 );
@@ -289,6 +298,10 @@ app.post('/domains/:id/archive', async (c) => {
 
 app.delete('/domains/:id', async (c) => {
   const id = c.req.param('id');
+  const exists = await c.env.DB.prepare('SELECT 1 AS ok FROM domains WHERE id = ?')
+    .bind(id)
+    .first();
+  if (!exists) return c.json({ error: 'Not found' }, 404);
   const used = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM messages WHERE domain_id = ?')
     .bind(id)
     .first<{ n: number }>();
@@ -297,12 +310,7 @@ app.delete('/domains/:id', async (c) => {
   }
   const owners = await memberMailboxes(c.env, { domainId: id });
   if (owners.length) {
-    return c.json(
-      {
-        error: `Members sign in with mailboxes on this domain (${owners.join(', ')}). Remove them first.`,
-      },
-      409
-    );
+    return c.json({ error: memberMailboxError(owners) }, 409);
   }
   // Detach scoped resources first so the FK references never dangle: scoped
   // keys are revoked and unscoped, scoped templates become shared, scoped

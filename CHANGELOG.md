@@ -6,6 +6,20 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Changed
+
+- Domains has a new look. The list shows each domain with its Sending and Receiving status and what is left to do, with a proper empty state for a new instance. A domain's page is now two cards, Sending and Receiving, and each holds everything about itself: its Cloudflare steps while it needs setup, then its facts. Receiving lists the addresses with who can open each, so the separate Mailboxes section is gone. A card says so the moment it turns on.
+- Every terminal command on a domain's page now uses `cf`, Cloudflare's own CLI. Delivery tracking no longer needs wrangler.
+- Delivery tracking is a row on the Sending card with its own Set up link, and only appears once sending is on.
+
+### Fixed
+
+- A default From address has to be on the domain itself. Before, any address was saved and then failed when a send used it.
+- "Send a test email" on the Receiving card is hidden while sending is off (the test is a send from the domain), and a refused test now shows why.
+- Adding a domain is only possible once the name is a full hostname.
+- A domain that no longer exists shows "This domain isn't here any more" instead of loading forever.
+- An archived domain no longer offers to set up receiving, whose Cloudflare steps it couldn't show.
+
 ## 0.0.61 - 2026-11-17
 
 ### Changed
