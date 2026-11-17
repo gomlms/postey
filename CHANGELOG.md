@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.61 - 2026-11-17
+
 ### Changed
 
 - The pages before sign-in have a new look: sign in, first-time setup, joining from an invite, choosing a new password, and the page for a link that no longer works. Each says what it's for and what happens next. Password fields have a Show button, and first-time setup asks you to confirm your password.
