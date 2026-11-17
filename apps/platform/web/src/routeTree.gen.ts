@@ -20,10 +20,11 @@ import { Route as SuppressionsRouteImport } from './routes/suppressions'
 import { Route as TemplatesRouteImport } from './routes/templates'
 import { Route as WebhooksRouteImport } from './routes/webhooks'
 import { Route as DomainsIndexRouteImport } from './routes/domains.index'
-import { Route as DomainsIdRouteImport } from './routes/domains.$id'
 import { Route as EmailsIndexRouteImport } from './routes/emails.index'
 import { Route as EmailsIdRouteImport } from './routes/emails.$id'
 import { Route as InviteTokenRouteImport } from './routes/invite.$token'
+import { Route as DomainsIdIndexRouteImport } from './routes/domains.$id.index'
+import { Route as DomainsIdTabRouteImport } from './routes/domains.$id.$tab'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -80,11 +81,6 @@ const DomainsIndexRoute = DomainsIndexRouteImport.update({
   path: '/domains/',
   getParentRoute: () => rootRouteImport,
 } as any)
-const DomainsIdRoute = DomainsIdRouteImport.update({
-  id: '/domains/$id',
-  path: '/domains/$id',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const EmailsIndexRoute = EmailsIndexRouteImport.update({
   id: '/emails/',
   path: '/emails/',
@@ -100,6 +96,16 @@ const InviteTokenRoute = InviteTokenRouteImport.update({
   path: '/invite/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DomainsIdIndexRoute = DomainsIdIndexRouteImport.update({
+  id: '/domains/$id/',
+  path: '/domains/$id/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DomainsIdTabRoute = DomainsIdTabRouteImport.update({
+  id: '/domains/$id/$tab',
+  path: '/domains/$id/$tab',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -112,11 +118,12 @@ export interface FileRoutesByFullPath {
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
-  '/domains/$id': typeof DomainsIdRoute
   '/emails/$id': typeof EmailsIdRoute
   '/invite/$token': typeof InviteTokenRoute
   '/domains/': typeof DomainsIndexRoute
   '/emails/': typeof EmailsIndexRoute
+  '/domains/$id/$tab': typeof DomainsIdTabRoute
+  '/domains/$id/': typeof DomainsIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -129,11 +136,12 @@ export interface FileRoutesByTo {
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
-  '/domains/$id': typeof DomainsIdRoute
   '/emails/$id': typeof EmailsIdRoute
   '/invite/$token': typeof InviteTokenRoute
   '/domains': typeof DomainsIndexRoute
   '/emails': typeof EmailsIndexRoute
+  '/domains/$id/$tab': typeof DomainsIdTabRoute
+  '/domains/$id': typeof DomainsIdIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -147,11 +155,12 @@ export interface FileRoutesById {
   '/suppressions': typeof SuppressionsRoute
   '/templates': typeof TemplatesRoute
   '/webhooks': typeof WebhooksRoute
-  '/domains/$id': typeof DomainsIdRoute
   '/emails/$id': typeof EmailsIdRoute
   '/invite/$token': typeof InviteTokenRoute
   '/domains/': typeof DomainsIndexRoute
   '/emails/': typeof EmailsIndexRoute
+  '/domains/$id/$tab': typeof DomainsIdTabRoute
+  '/domains/$id/': typeof DomainsIdIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -166,11 +175,12 @@ export interface FileRouteTypes {
     | '/suppressions'
     | '/templates'
     | '/webhooks'
-    | '/domains/$id'
     | '/emails/$id'
     | '/invite/$token'
     | '/domains/'
     | '/emails/'
+    | '/domains/$id/$tab'
+    | '/domains/$id/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -183,11 +193,12 @@ export interface FileRouteTypes {
     | '/suppressions'
     | '/templates'
     | '/webhooks'
-    | '/domains/$id'
     | '/emails/$id'
     | '/invite/$token'
     | '/domains'
     | '/emails'
+    | '/domains/$id/$tab'
+    | '/domains/$id'
   id:
     | '__root__'
     | '/'
@@ -200,11 +211,12 @@ export interface FileRouteTypes {
     | '/suppressions'
     | '/templates'
     | '/webhooks'
-    | '/domains/$id'
     | '/emails/$id'
     | '/invite/$token'
     | '/domains/'
     | '/emails/'
+    | '/domains/$id/$tab'
+    | '/domains/$id/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -218,11 +230,12 @@ export interface RootRouteChildren {
   SuppressionsRoute: typeof SuppressionsRoute
   TemplatesRoute: typeof TemplatesRoute
   WebhooksRoute: typeof WebhooksRoute
-  DomainsIdRoute: typeof DomainsIdRoute
   EmailsIdRoute: typeof EmailsIdRoute
   InviteTokenRoute: typeof InviteTokenRoute
   DomainsIndexRoute: typeof DomainsIndexRoute
   EmailsIndexRoute: typeof EmailsIndexRoute
+  DomainsIdTabRoute: typeof DomainsIdTabRoute
+  DomainsIdIndexRoute: typeof DomainsIdIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -304,13 +317,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DomainsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/domains/$id': {
-      id: '/domains/$id'
-      path: '/domains/$id'
-      fullPath: '/domains/$id'
-      preLoaderRoute: typeof DomainsIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/emails/': {
       id: '/emails/'
       path: '/emails'
@@ -332,6 +338,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof InviteTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/domains/$id/': {
+      id: '/domains/$id/'
+      path: '/domains/$id'
+      fullPath: '/domains/$id/'
+      preLoaderRoute: typeof DomainsIdIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/domains/$id/$tab': {
+      id: '/domains/$id/$tab'
+      path: '/domains/$id/$tab'
+      fullPath: '/domains/$id/$tab'
+      preLoaderRoute: typeof DomainsIdTabRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -346,11 +366,12 @@ const rootRouteChildren: RootRouteChildren = {
   SuppressionsRoute: SuppressionsRoute,
   TemplatesRoute: TemplatesRoute,
   WebhooksRoute: WebhooksRoute,
-  DomainsIdRoute: DomainsIdRoute,
   EmailsIdRoute: EmailsIdRoute,
   InviteTokenRoute: InviteTokenRoute,
   DomainsIndexRoute: DomainsIndexRoute,
   EmailsIndexRoute: EmailsIndexRoute,
+  DomainsIdTabRoute: DomainsIdTabRoute,
+  DomainsIdIndexRoute: DomainsIdIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

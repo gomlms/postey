@@ -6,6 +6,12 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Changed
+
+- A domain's page has tabs: Sending, Receiving and Mailboxes. Each tab's dot shows where it stands, the page opens on the tab that needs you, and the tab is in the link. The page is now as wide as the other pages.
+- Mailboxes tab: every address on the domain with who can open it. Add an address or remove one right there, without going to the inbox.
+- Sending and Receiving show what happens next beside their Cloudflare steps, and links to what to do once they are on.
+
 ## 0.0.62 - 2026-11-17
 
 ### Changed

@@ -4,11 +4,14 @@
  * after that the card lists the addresses and what Postey knows about them.
  */
 import { useState, type ReactElement } from 'react';
+import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { ArrowRight } from 'lucide-react';
 import { api, fmtTime, fmtWhen } from '@/lib/api';
 import { Sticker } from '@/lib/stickers';
 import { ConfirmDialog, ErrorNote } from '@/lib/ui';
 import {
+  addressCount,
   placeOf,
   receivingLane,
   testInFlight,
@@ -16,8 +19,19 @@ import {
   type DomainRow,
   type ZoneInfo,
 } from './model';
-import { AddressRows } from './AddressRows';
-import { Btn, Card, DOT_GRID, Facts, Label, LaneBadge, TextBtn } from './parts';
+import {
+  Btn,
+  Card,
+  Columns,
+  DOT_GRID,
+  Facts,
+  LaneBadge,
+  NextLinks,
+  SideCard,
+  TextBtn,
+  Timeline,
+  nextLinkClass,
+} from './parts';
 import { useJustTurnedOn } from './Sending';
 import type { StepContext } from './step-bodies';
 import { StepList } from './StepList';
@@ -152,6 +166,7 @@ export function Receiving({
   steps,
   ctx,
   switcher,
+  onMailboxes,
   onChanged,
 }: {
   d: DomainRow;
@@ -162,6 +177,8 @@ export function Receiving({
   ctx: StepContext;
   /** This card shows the page's Dashboard / Terminal switch. */
   switcher: boolean;
+  /** Go to the Mailboxes tab. */
+  onMailboxes: () => void;
   onChanged: () => void;
 }): ReactElement {
   const r = d.receiving;
@@ -170,7 +187,7 @@ export function Receiving({
   const archived = d.status === 'archived';
   const left = steps.filter((s) => s.state !== 'done').length;
 
-  return (
+  const main = (
     <Card className="flex flex-col gap-3.5 px-6 py-5">
       <div className="flex items-center gap-2.5">
         <Sticker name="inbox" className="h-6 w-6 shrink-0" />
@@ -209,15 +226,23 @@ export function Receiving({
 
           {steps.length > 0 && <StepList steps={steps} ctx={ctx} switcher={switcher} />}
 
-          {addresses.length > 0 && (
-            <div className="grid gap-2">
-              <Label>Addresses</Label>
-              <AddressRows d={d} addresses={addresses} />
-              <p className="text-[12.5px] leading-relaxed text-ink-soft">
-                Share an address to let members open it. Add or remove addresses in the inbox.
-              </p>
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={onMailboxes}
+            className="flex items-center justify-between gap-3 rounded-xl border border-line-soft bg-paper px-4 py-3 text-left transition hover:border-line"
+          >
+            <span className="min-w-0">
+              <span className="block text-[13px] font-semibold text-ink">
+                {addressCount(addresses.length)}
+              </span>
+              <span className="mt-0.5 block truncate font-mono text-xs text-ink-soft">
+                {addresses.map((a) => `${a.local_part}@`).join('  ')}
+              </span>
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] font-semibold text-accent-deep">
+              Mailboxes <ArrowRight aria-hidden className="h-3.5 w-3.5" />
+            </span>
+          </button>
 
           {r.state === 'on' && (
             <>
@@ -254,4 +279,54 @@ export function Receiving({
       )}
     </Card>
   );
+
+  const mx = r.mx === true;
+  const side =
+    r.state === 'setup' && !archived ? (
+      <SideCard title="What happens next">
+        <Timeline
+          at={mx ? 1 : 0}
+          items={[
+            {
+              title: 'You turn on Email Routing',
+              text: `Cloudflare starts accepting mail for ${d.name}.`,
+            },
+            {
+              title: 'You point the catch-all at Postey',
+              text: 'Cloudflare hands that mail to this instance.',
+            },
+            {
+              title: 'Receiving turns on',
+              text: 'As soon as any mail arrives. Postey sends a test email to make that happen.',
+            },
+          ]}
+        />
+      </SideCard>
+    ) : (
+      <SideCard title="How receiving works">
+        <ul className="grid gap-3 text-[13px] leading-relaxed text-ink-soft">
+          <li>
+            <b className="font-semibold text-ink">Mail to your addresses</b> lands in the inbox,
+            threaded to what you sent.
+          </li>
+          <li>
+            <b className="font-semibold text-ink">Mail to any other address</b> @{d.name} is
+            rejected.
+          </li>
+          <li>
+            <b className="font-semibold text-ink">Apps and agents</b> read it through the API, a
+            webhook or MCP.
+          </li>
+        </ul>
+        {r.state === 'on' && (
+          <NextLinks>
+            <Link to="/inbox" className={`${nextLinkClass} mt-3.5 !border-t`}>
+              Open the inbox <ArrowRight aria-hidden className="h-3.5 w-3.5" />
+            </Link>
+          </NextLinks>
+        )}
+      </SideCard>
+    );
+
+  return <Columns main={main} side={side} />;
 }

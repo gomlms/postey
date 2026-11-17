@@ -3,12 +3,25 @@
  * on, the facts about it and the default From address.
  */
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Link } from '@tanstack/react-router';
 import { useMutation } from '@tanstack/react-query';
+import { ArrowRight } from 'lucide-react';
 import { api, fmtTime, fmtWhen } from '@/lib/api';
 import { Sticker } from '@/lib/stickers';
 import { ErrorNote } from '@/lib/ui';
 import { sendingLane, type DomainRow } from './model';
-import { Btn, Card, Facts, LaneBadge, TextBtn } from './parts';
+import {
+  Btn,
+  Card,
+  Columns,
+  Facts,
+  LaneBadge,
+  NextLinks,
+  SideCard,
+  TextBtn,
+  Timeline,
+  nextLinkClass,
+} from './parts';
 import type { StepContext } from './step-bodies';
 import { StepList } from './StepList';
 import type { SetupStep } from './steps';
@@ -99,7 +112,7 @@ export function Sending({
   const setup = steps.filter((s) => !s.optional);
   const events = steps.filter((s) => s.key === 'events');
 
-  return (
+  const main = (
     <Card className="flex flex-col gap-3.5 px-6 py-5">
       <div className="flex items-center gap-2.5">
         <Sticker name="emails" className="h-6 w-6 shrink-0" />
@@ -167,4 +180,51 @@ export function Sending({
       )}
     </Card>
   );
+
+  const to = d.verify?.to ?? ctx.me ?? 'you';
+  const side =
+    d.status === 'pending' ? (
+      <SideCard title="What happens next">
+        <Timeline
+          at={d.dns_ready ? 1 : 0}
+          items={[
+            {
+              title: 'You add it in Cloudflare',
+              text: `One visit to Email Sending, or one command.`,
+            },
+            {
+              title: 'Postey sends a test email',
+              text: `To ${to}, to prove ${d.name} is in this Cloudflare account.`,
+            },
+            {
+              title: 'Sending turns on',
+              text: `Your apps can send from any address @${d.name}.`,
+            },
+          ]}
+        />
+      </SideCard>
+    ) : active ? (
+      <SideCard title="Start sending">
+        <NextLinks>
+          <Link to="/keys" className={nextLinkClass}>
+            Create an API key <ArrowRight aria-hidden className="h-3.5 w-3.5" />
+          </Link>
+          <Link to="/mcp" className={nextLinkClass}>
+            Connect an AI client <ArrowRight aria-hidden className="h-3.5 w-3.5" />
+          </Link>
+          <Link to="/emails" className={nextLinkClass}>
+            See sent emails <ArrowRight aria-hidden className="h-3.5 w-3.5" />
+          </Link>
+        </NextLinks>
+      </SideCard>
+    ) : (
+      <SideCard title="Archived">
+        <p className="text-[13px] leading-relaxed text-ink-soft">
+          The email history, keys and templates are kept. Unarchive from the top of this page to
+          send from {d.name} again.
+        </p>
+      </SideCard>
+    );
+
+  return <Columns main={main} side={side} />;
 }

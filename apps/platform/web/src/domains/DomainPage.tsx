@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactElement } from 'react';
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { api, ApiError, fmtTime, fmtWhen } from '@/lib/api';
@@ -8,27 +8,29 @@ import { Sticker } from '@/lib/stickers';
 import { Skeleton } from '@/lib/ui';
 import { cloudflare } from '@/domains/cloudflare';
 import { DomainActions } from '@/domains/DomainActions';
+import { Mailboxes } from '@/domains/Mailboxes';
 import {
   placeOf,
   progressSignature,
+  receivingLane,
+  sendingLane,
   testInFlight,
   type AddressRow,
   type SetupDetail,
 } from '@/domains/model';
-import { Btn, Callout, EmptyState, PageHead } from '@/domains/parts';
+import { Btn, Callout, EmptyState, PageHead, Tabs } from '@/domains/parts';
 import { Receiving } from '@/domains/Receiving';
 import { Sending } from '@/domains/Sending';
 import type { StepContext } from '@/domains/step-bodies';
 import { buildSteps, progress } from '@/domains/steps';
 
-/* A domain's own page: the Cloudflare steps it still needs, then what its
- * two capabilities are doing. The server moves setup along by itself
- * (api/lib/domain-setup.ts); this page polls it while anything is
- * unfinished. */
+/* A domain's own page: tabs for its two capabilities and its mailboxes. The
+ * server moves setup along by itself (api/lib/domain-setup.ts); this page
+ * polls it while anything is unfinished. The open tab is in the path
+ * (/domains/:id/receiving), so a refresh or a shared link lands on it. */
 
-export const Route = createFileRoute('/domains/$id')({
-  component: DomainPage,
-});
+export type Tab = 'sending' | 'receiving' | 'mailboxes';
+export const TABS: readonly Tab[] = ['sending', 'receiving', 'mailboxes'];
 
 const BackLink = (): ReactElement => (
   <Link
@@ -39,8 +41,14 @@ const BackLink = (): ReactElement => (
   </Link>
 );
 
-function DomainPage(): ReactElement {
-  const { id } = Route.useParams();
+export function DomainPage({
+  id,
+  tab: tabInUrl,
+}: {
+  id: string;
+  /** The tab in the URL; none on /domains/:id, which then moves to one. */
+  tab: Tab | undefined;
+}): ReactElement {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const cf = cloudflare(useInstanceConfig());
@@ -89,6 +97,20 @@ function DomainPage(): ReactElement {
 
   const d = detail.data?.domain;
 
+  // /domains/:id has no tab: once the domain is loaded, move to the tab that
+  // needs the person, so the path always names a tab and a refresh stays on it.
+  const landing = ((): Tab | null => {
+    if (tabInUrl || !detail.data) return null;
+    const s = buildSteps(detail.data, [], undefined);
+    const open = (lane: 'Sending' | 'Receiving'): boolean =>
+      s.some((x) => x.lane === lane && !x.optional && x.state !== 'done');
+    return open('Sending') ? 'sending' : open('Receiving') ? 'receiving' : 'sending';
+  })();
+  useEffect(() => {
+    if (landing)
+      void navigate({ to: '/domains/$id/$tab', params: { id, tab: landing }, replace: true });
+  }, [landing, id, navigate]);
+
   // Coming back from the Cloudflare tab with receiving unproven: send a
   // test email right away instead of waiting for the next scheduled one.
   const lastReturnProbe = useRef(0);
@@ -116,7 +138,7 @@ function DomainPage(): ReactElement {
   if (!d || !detail.data) {
     const gone = detail.error instanceof ApiError && detail.error.status === 404;
     return (
-      <div className="mx-auto max-w-[860px] space-y-7">
+      <div className="mx-auto max-w-5xl space-y-7">
         <PageHead eyebrow={<BackLink />} title={gone ? 'Domain not found' : 'Domain'} />
         {detail.error ? (
           <EmptyState
@@ -162,8 +184,19 @@ function DomainPage(): ReactElement {
     test: { run: () => probe.mutate(), busy: probe.isPending, error: probe.error },
   };
 
+  const sendingSteps = steps.filter((s) => s.lane === 'Sending');
+  const receivingSteps = steps.filter((s) => s.lane === 'Receiving');
+  // With no tab in the URL, open the one that needs the person: sending
+  // first (receiving's test email waits for it), then receiving.
+  const needs = (list: typeof steps): boolean =>
+    list.some((s) => !s.optional && s.state !== 'done');
+  const tab: Tab =
+    tabInUrl ?? (needs(sendingSteps) ? 'sending' : needs(receivingSteps) ? 'receiving' : 'sending');
+  const setTab = (next: Tab): void =>
+    void navigate({ to: '/domains/$id/$tab', params: { id, tab: next } });
+
   return (
-    <div className="mx-auto max-w-[860px] space-y-6">
+    <div className="mx-auto max-w-5xl space-y-6">
       <PageHead
         eyebrow={<BackLink />}
         title={<span className="break-all">{d.name}</span>}
@@ -188,6 +221,18 @@ function DomainPage(): ReactElement {
             }}
           />
         }
+        tabs={
+          <Tabs
+            label={`${d.name} sections`}
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              { value: 'sending', label: 'Sending', tone: sendingLane(d).tone },
+              { value: 'receiving', label: 'Receiving', tone: receivingLane(d).tone },
+              { value: 'mailboxes', label: 'Mailboxes', count: addresses.length },
+            ]}
+          />
+        }
       />
 
       {zone && !zone.cloudflare_dns && d.status !== 'archived' && (
@@ -197,22 +242,27 @@ function DomainPage(): ReactElement {
         </Callout>
       )}
 
-      <Sending
-        d={d}
-        steps={steps.filter((s) => s.lane === 'Sending')}
-        ctx={ctx}
-        onChanged={refresh}
-      />
-      <Receiving
-        d={d}
-        zone={zone}
-        addresses={addresses}
-        steps={steps.filter((s) => s.lane === 'Receiving')}
-        ctx={ctx}
-        // One switch per page: the Sending card has it while it has a step.
-        switcher={d.status !== 'pending'}
-        onChanged={refresh}
-      />
+      {tab === 'sending' && <Sending d={d} steps={sendingSteps} ctx={ctx} onChanged={refresh} />}
+      {tab === 'receiving' && (
+        <Receiving
+          d={d}
+          zone={zone}
+          addresses={addresses}
+          steps={receivingSteps}
+          ctx={ctx}
+          switcher
+          onMailboxes={() => setTab('mailboxes')}
+          onChanged={refresh}
+        />
+      )}
+      {tab === 'mailboxes' && (
+        <Mailboxes
+          d={d}
+          addresses={addresses}
+          onSetUp={() => setTab('receiving')}
+          onChanged={refresh}
+        />
+      )}
     </div>
   );
 }

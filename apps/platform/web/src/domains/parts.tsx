@@ -20,16 +20,19 @@ export function PageHead({
   title,
   sub,
   action,
+  tabs,
 }: {
   /** Small line above the title (a back link on a domain's page). */
   eyebrow?: ReactNode;
   title: ReactNode;
   sub?: ReactNode;
   action?: ReactNode;
+  /** Page tabs; they sit on the header rule. */
+  tabs?: ReactNode;
 }): ReactElement {
   return (
     <div>
-      <div className="flex flex-wrap items-end justify-between gap-4 pb-6">
+      <div className={`flex flex-wrap items-end justify-between gap-4 ${tabs ? 'pb-4' : 'pb-6'}`}>
         <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
           {eyebrow && (
             <div className="mb-2 font-mono text-[11px] uppercase tracking-[0.12em] text-accent-deep">
@@ -45,6 +48,7 @@ export function PageHead({
         </div>
         {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
       </div>
+      {tabs && <div className="relative z-[1] -mb-px">{tabs}</div>}
       {/* A hairline with a small ring marker at its left end. */}
       <div className="relative border-t border-[#ded5c6]">
         <span className="absolute -left-1 -top-1 h-[7px] w-[7px] rounded-full border border-line bg-paper" />
@@ -52,6 +56,144 @@ export function PageHead({
     </div>
   );
 }
+
+/* ── page tabs ───────────────────────────────────────────────────── */
+
+const TAB_DOT: Record<Tone, string> = {
+  on: 'bg-ok',
+  you: 'bg-[#c9962a]',
+  checking: 'bg-ink-soft animate-pulse motion-reduce:animate-none',
+  bad: 'bg-bad',
+  off: 'bg-line',
+};
+
+export interface TabDef<T extends string> {
+  value: T;
+  label: string;
+  /** A status dot before the label. */
+  tone?: Tone;
+  /** A small count after the label. */
+  count?: number;
+}
+
+/** Text tabs whose active underline lies on the header rule. */
+export function Tabs<T extends string>({
+  tabs,
+  value,
+  onChange,
+  label,
+}: {
+  tabs: TabDef<T>[];
+  value: T;
+  onChange: (v: T) => void;
+  label: string;
+}): ReactElement {
+  return (
+    <div role="tablist" aria-label={label} className="flex gap-7 overflow-x-auto">
+      {tabs.map((t) => {
+        const on = t.value === value;
+        return (
+          <button
+            key={t.value}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            onClick={() => onChange(t.value)}
+            className={`flex shrink-0 items-center gap-2 border-b-2 pb-2.5 pt-1 text-sm transition-colors ${
+              on
+                ? 'border-ink font-semibold text-ink'
+                : 'border-transparent font-medium text-ink-soft hover:text-ink'
+            }`}
+          >
+            {t.tone && <span className={`h-[7px] w-[7px] rounded-full ${TAB_DOT[t.tone]}`} />}
+            {t.label}
+            {t.count !== undefined && (
+              <span className="rounded-full bg-paper-deep px-1.5 py-px font-mono text-[11px] font-medium text-ink-soft">
+                {t.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ── a tab's two columns ─────────────────────────────────────────── */
+
+/** The main card beside a narrower column of supporting cards. */
+export function Columns({ main, side }: { main: ReactNode; side: ReactNode }): ReactElement {
+  return (
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
+      <div className="min-w-0">{main}</div>
+      <div className="grid min-w-0 gap-4">{side}</div>
+    </div>
+  );
+}
+
+export function SideCard({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <Card className="px-5 py-[18px]">
+      <Label>{title}</Label>
+      <div className="mt-3">{children}</div>
+    </Card>
+  );
+}
+
+/** What happens, in order: the step you are on is filled. */
+export function Timeline({
+  items,
+  at,
+}: {
+  items: { title: string; text: string }[];
+  /** Index of the current item; earlier ones are done. */
+  at: number;
+}): ReactElement {
+  return (
+    <ol className="grid gap-4">
+      {items.map((item, i) => (
+        <li key={item.title} className="flex gap-3">
+          <span
+            aria-hidden
+            className={`mt-px flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-semibold ${
+              i < at
+                ? 'bg-ok-soft text-ok'
+                : i === at
+                  ? 'bg-ink-deep text-cream'
+                  : 'border border-line text-ink-soft'
+            }`}
+          >
+            {i < at ? <Check className="h-3 w-3" strokeWidth={3} /> : i + 1}
+          </span>
+          <span className="min-w-0">
+            <span
+              className={`block text-[13px] ${i === at ? 'font-semibold text-ink' : 'font-medium text-ink-soft'}`}
+            >
+              {item.title}
+            </span>
+            <span className="mt-0.5 block text-[12.5px] leading-relaxed text-ink-soft">
+              {item.text}
+            </span>
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** A row of links to where this capability is used next. */
+export function NextLinks({ children }: { children: ReactNode }): ReactElement {
+  return <div className="-my-1 grid">{children}</div>;
+}
+
+export const nextLinkClass =
+  'flex items-center justify-between gap-3 border-t border-paper-deep py-2.5 text-[13px] font-medium text-ink transition first:border-t-0 hover:text-accent-deep';
 
 /* ── buttons ─────────────────────────────────────────────────────── */
 
