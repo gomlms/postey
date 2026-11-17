@@ -1,7 +1,18 @@
 import { useState, type ReactElement, type FormEvent, type ReactNode } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
-import { ErrorNote, Field, Input } from '@/lib/ui';
+import { KeyRound, LogOut, Lock, Check, Users } from 'lucide-react';
+import { ErrorNote, Field } from '@/lib/ui';
+import {
+  AuthHeading,
+  AuthLinks,
+  AuthSplit,
+  PanelItem,
+  PanelLabel,
+  PanelList,
+  PasswordInput,
+  authButtonClass,
+} from '@/lib/auth-shell';
 
 /* An invite or password-reset link. No session: the token in the link is
  * the credential, checked (and used up) by the server. */
@@ -13,23 +24,32 @@ type LinkState =
   | { ok: true; kind: 'invite' | 'reset'; email: string; expires_at: number }
   | { ok: false; reason: 'expired' | 'used' | 'invalid' };
 
-function Shell({ children }: { children: ReactNode }): ReactElement {
+/* The loading and error states: nothing to explain yet, so no panel copy. */
+function Shell({ children, panel }: { children: ReactNode; panel?: ReactNode }): ReactElement {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-paper px-5">
-      <div className="relative w-full max-w-sm">
-        <div className="mb-7 flex items-center justify-center gap-2.5">
-          <img src="/logo.svg" alt="" className="h-9 w-9" />
-          <span className="text-[22px] font-semibold tracking-tight">
-            postey<span className="text-accent">.</span>
-          </span>
-        </div>
-        <div className="space-y-4 rounded-[20px] border border-line-soft bg-card p-7 shadow-[0_12px_40px_-16px_rgba(30,25,18,0.18)]">
-          {children}
-        </div>
-      </div>
-    </div>
+    <AuthSplit panel={panel ?? <div className="flex-1" />} foot={<AuthLinks />}>
+      <div className="flex flex-col gap-[18px]">{children}</div>
+    </AuthSplit>
   );
 }
+
+const LINK_COPY = {
+  expired: {
+    pill: 'Link expired',
+    title: 'This link has expired',
+    text: 'Ask the person who sent it for a new one. Older links stop working when a new one is sent.',
+  },
+  used: {
+    pill: 'Already used',
+    title: 'This link was already used',
+    text: 'Sign in with your email and password.',
+  },
+  invalid: {
+    pill: 'Not valid',
+    title: 'This link is not valid',
+    text: 'Check you copied the whole link, or ask for a new one.',
+  },
+} as const;
 
 function InvitePage(): ReactElement {
   const { token } = Route.useParams();
@@ -92,34 +112,43 @@ function InvitePage(): ReactElement {
     );
   }
   if (!link.data.ok) {
-    const copy = {
-      expired: {
-        pill: 'Link expired',
-        title: 'This link has expired',
-        text: 'Ask the person who sent it for a new one. Older links stop working when a new one is sent.',
-      },
-      used: {
-        pill: 'Already used',
-        title: 'This link was already used',
-        text: 'Sign in with your email and password.',
-      },
-      invalid: {
-        pill: 'Not valid',
-        title: 'This link is not valid',
-        text: 'Check you copied the whole link, or ask for a new one.',
-      },
-    }[link.data.reason];
+    const copy = LINK_COPY[link.data.reason];
+    const others = (['expired', 'used', 'invalid'] as const).filter(
+      (r) => r !== (link.data as { reason: string }).reason
+    );
     return (
-      <Shell>
-        <span className="inline-block rounded-full bg-warn-soft px-2.5 py-0.5 text-[11.5px] font-semibold text-warn">
-          {copy.pill}
-        </span>
-        <h1 className="text-[17px] font-semibold">{copy.title}</h1>
-        <p className="text-[13px] leading-relaxed text-ink-soft">{copy.text}</p>
-        <a
-          href="/login"
-          className="inline-block rounded-[10px] bg-accent px-4 py-2 text-sm font-medium text-white transition hover:bg-accent-deep"
+      <Shell
+        panel={
+          <div className="mx-auto flex w-full max-w-[400px] flex-1 flex-col justify-center gap-[22px] py-6">
+            <PanelLabel>Other reasons a link stops working</PanelLabel>
+            {others.map((r) => (
+              <div
+                key={r}
+                className="flex flex-col gap-1.5 rounded-[14px] border border-line-soft bg-card px-[18px] py-4"
+              >
+                <span className="self-start rounded-full bg-warn-soft px-2.5 py-0.5 text-[11px] font-semibold text-warn">
+                  {LINK_COPY[r].pill}
+                </span>
+                <span className="text-[15px] font-semibold">{LINK_COPY[r].title}</span>
+                <span className="text-[13px] leading-normal text-ink-soft">
+                  {LINK_COPY[r].text}
+                </span>
+              </div>
+            ))}
+          </div>
+        }
+      >
+        <AuthHeading
+          pill={
+            <span className="self-start rounded-full bg-warn-soft px-2.5 py-0.5 text-[11.5px] font-semibold text-warn">
+              {copy.pill}
+            </span>
+          }
+          title={copy.title}
         >
+          {copy.text}
+        </AuthHeading>
+        <a href="/login" className={`${authButtonClass} text-center`}>
           Go to sign in
         </a>
       </Shell>
@@ -127,25 +156,63 @@ function InvitePage(): ReactElement {
   }
 
   const invite = link.data.kind === 'invite';
+  const email = link.data.email;
   return (
-    <Shell>
-      <form onSubmit={(e) => void submit(e)} className="space-y-4">
-        <div>
-          <h1 className="text-[17px] font-semibold">
-            {invite ? 'Join Postey' : 'Choose a new password'}
-          </h1>
-          <p className="mt-1.5 text-xs leading-relaxed text-ink-soft">
-            {invite
-              ? 'Choose a password to finish. You’ll sign in with this email from now on.'
-              : 'Your other devices will be signed out.'}
-          </p>
-        </div>
-        <Field label="Your sign-in email">
-          <Input type="email" value={link.data.email} readOnly className="bg-paper text-ink-soft" />
-        </Field>
-        <Field label="Password">
-          <Input
-            type="password"
+    <AuthSplit
+      foot="This link works once."
+      panel={
+        invite ? (
+          <PanelList label="What you get">
+            <PanelItem icon={Lock} title="A private mailbox">
+              Only you can read it in Postey. Admins can&apos;t open it.
+            </PanelItem>
+            <PanelItem icon={Users} title="Shared inboxes">
+              Team addresses an admin shares with you appear next to your own.
+            </PanelItem>
+            <PanelItem icon={KeyRound} title="Keys for your AI tools">
+              Let an AI client read and answer your mail through the MCP server.
+            </PanelItem>
+          </PanelList>
+        ) : (
+          <PanelList label="When you save">
+            <PanelItem icon={LogOut} title="Your other devices are signed out">
+              Anyone using your old password loses access straight away.
+            </PanelItem>
+            <PanelItem icon={Check} title="You're signed in here">
+              No need to type the new password again on this device.
+            </PanelItem>
+          </PanelList>
+        )
+      }
+    >
+      <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-4">
+        {invite ? (
+          <>
+            <AuthHeading title="Your mailbox is ready">
+              Choose a password to finish. From now on you sign in with this address.
+            </AuthHeading>
+            <div className="flex items-center gap-3 rounded-xl border border-line-soft bg-card px-3.5 py-3">
+              <span
+                aria-hidden
+                className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-ink-deep text-sm font-semibold uppercase text-cream"
+              >
+                {email.charAt(0)}
+              </span>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="truncate font-mono text-[13px] font-medium">{email}</span>
+                <span className="text-xs text-ink-soft">Your sign-in email</span>
+              </div>
+            </div>
+          </>
+        ) : (
+          <AuthHeading title="Choose a new password">
+            for <span className="font-mono text-[12.5px] text-ink">{email}</span>
+          </AuthHeading>
+        )}
+        {/* Lets a password manager file the new password under the right account. */}
+        <input type="email" autoComplete="username" value={email} readOnly hidden />
+        <Field label={invite ? 'Password' : 'New password'}>
+          <PasswordInput
             autoComplete="new-password"
             required
             value={password}
@@ -155,27 +222,25 @@ function InvitePage(): ReactElement {
           />
         </Field>
         <Field label="Confirm password">
-          <Input
-            type="password"
+          <PasswordInput
             autoComplete="new-password"
             required
             value={confirm}
             onChange={(e) => setConfirm(e.target.value)}
+            className={mismatch ? 'border-bad' : ''}
           />
         </Field>
-        {mismatch && <p className="text-xs text-bad">The passwords don&apos;t match.</p>}
+        {mismatch && (
+          <p className="text-xs font-medium text-bad">The passwords don&apos;t match.</p>
+        )}
         {!mismatch && confirm.length > 0 && password.length >= 10 && (
-          <p className="text-xs text-ok">Passwords match.</p>
+          <p className="text-xs font-medium text-ok">Passwords match.</p>
         )}
         <ErrorNote error={error} />
-        <button
-          type="submit"
-          disabled={!ready}
-          className="w-full rounded-[10px] bg-accent px-4 py-2.5 text-sm font-medium text-white transition hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-45"
-        >
+        <button type="submit" disabled={!ready} className={authButtonClass}>
           {busy ? 'Working…' : invite ? 'Join and sign in' : 'Save password and sign in'}
         </button>
       </form>
-    </Shell>
+    </AuthSplit>
   );
 }
