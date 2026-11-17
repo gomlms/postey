@@ -9,6 +9,7 @@ ships separately and is not listed here.
 ### Changed
 
 - The pages before sign-in have a new look: sign in, first-time setup, joining from an invite, choosing a new password, and the page for a link that no longer works. Each says what it's for and what happens next. Password fields have a Show button, and first-time setup asks you to confirm your password.
+- The sidebar has a new look: hand-drawn icons in calm colours, mailboxes hanging off All mail on a tree line with each domain as a caption, an Admin or Member tag beside the logo, and a coral card above your account when an update is out. The account menu has the same items as before, restyled to match.
 
 ## 0.0.60 - 2026-11-13
 

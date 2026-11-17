@@ -7,6 +7,8 @@
   --color-paper: #f6f2ec; /* content ground */
   --color-paper-deep: #eee8de; /* sidebar / bands */
   --color-paper-deeper: #e5ddcf; /* active-nav tint */
+  --color-nav-hover: #e8e1d5; /* sidebar row hover */
+  --color-nav-on: #e0d7c8; /* sidebar row selected */
   --color-card: #fbf8f3; /* raised surfaces (cards, tables, inputs) */
   --color-ink: #111111;
   --color-ink-deep: #1c1916; /* terminal blocks / avatar chip */

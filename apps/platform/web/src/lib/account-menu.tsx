@@ -12,9 +12,9 @@ import {
   ScrollText,
   Sparkles,
   Trash2,
-  UserRound,
 } from 'lucide-react';
 import { api } from './api';
+import { Sticker } from './stickers';
 import { ErrorNote, Field, Input, Layer, Modal, useEscapeLayer, useFocusTrap } from './ui';
 import {
   changelogUrl,
@@ -113,31 +113,40 @@ export function AccountMenu({
   // Layout only; every item names its own colors so danger tones never
   // fight the default in the cascade.
   const item =
-    'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition disabled:cursor-default';
+    'flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-[7px] text-left text-[13.5px] font-medium transition disabled:cursor-default';
   const plain = `${item} text-ink hover:bg-paper`;
+  // With an update out, the line names it; otherwise the running version.
+  const versionLine = !config?.version
+    ? `dev${statusText ? ` · ${statusText}` : ''}`
+    : updateAvailable
+      ? statusText
+      : `v${config.version}${statusText ? ` · ${statusText}` : ''}`;
 
   return (
-    <div ref={wrapRef} className="relative">
+    <div ref={wrapRef} className="relative px-3 pb-3.5">
       {destroyOpen && <DestroyDialog onClose={() => setDestroyOpen(false)} />}
       {passwordOpen && <PasswordDialog onClose={() => setPasswordOpen(false)} />}
 
       {open && (
         <div
           role="menu"
-          className="absolute bottom-[calc(100%+6px)] left-3 z-40 w-[236px] rounded-[14px] border border-line-soft bg-card p-1.5 shadow-[0_24px_60px_-18px_rgba(30,25,18,0.45),0_2px_6px_rgba(30,25,18,0.06)]"
+          className="absolute inset-x-3 bottom-[calc(100%+8px)] z-40 rounded-xl border border-[#ded5c6] bg-card p-1 shadow-[0_30px_70px_-30px_rgba(30,25,18,0.5),0_2px_6px_rgba(30,25,18,0.06)]"
         >
-          <div className="-mx-1.5 -mt-1.5 mb-1.5 rounded-t-[14px] border-b border-line-soft bg-paper px-3 py-2.5">
-            <p className="truncate text-[12.5px] font-semibold text-ink">{email}</p>
-            {admin ? (
-              <p className="mt-1 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-soft">
-                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />
-                {config?.version ? `v${config.version}` : 'dev'}
-                {statusText && <span> · {statusText}</span>}
-              </p>
-            ) : (
-              <p className="mt-1 text-[11px] text-ink-soft">Member</p>
-            )}
+          <div className="flex items-center gap-2.5 px-2.5 pb-2.5 pt-[9px]">
+            <Sticker name="avatar" className="h-[34px] w-[34px] shrink-0" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[12.5px] font-semibold text-ink">{email}</p>
+              {admin ? (
+                <p className="mt-1 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-soft">
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />
+                  <span className="truncate">{versionLine}</span>
+                </p>
+              ) : (
+                <p className="mt-1 text-[11px] text-ink-soft">Member</p>
+              )}
+            </div>
           </div>
+          <div className="mx-1 mb-1 h-px bg-line-soft" />
 
           {wizardDeployed && (
             <CheckItem
@@ -178,7 +187,7 @@ export function AccountMenu({
 
           {wizardDeployed && (
             <>
-              <div className="mx-1 my-1.5 h-px bg-line-soft" />
+              <div className="m-1 h-px bg-line-soft" />
               <button
                 type="button"
                 role="menuitem"
@@ -194,7 +203,7 @@ export function AccountMenu({
             </>
           )}
 
-          <div className="mx-1 my-1.5 h-px bg-line-soft" />
+          <div className="m-1 h-px bg-line-soft" />
           <button
             type="button"
             role="menuitem"
@@ -222,18 +231,14 @@ export function AccountMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className={`flex w-full items-center gap-2.5 border-t border-[#ded5c6] px-4 py-3.5 text-left transition hover:bg-card/55 ${
-          open ? 'bg-card/55' : ''
+        className={`flex w-full items-center gap-2.5 rounded-[10px] px-2 py-[7px] text-left text-[13px] text-ink-soft transition-colors hover:bg-nav-hover hover:text-ink ${
+          open ? 'bg-nav-hover text-ink' : ''
         }`}
       >
-        <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full bg-ink-deep text-cream">
-          <UserRound className="h-3.5 w-3.5" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[11.5px] text-ink-soft">{email}</span>
-        </span>
+        <Sticker name="avatar" className="h-7 w-7 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{email}</span>
         <ChevronUp
-          className={`h-3.5 w-3.5 shrink-0 text-ink-soft transition-transform ${open ? '' : 'rotate-180'}`}
+          className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? '' : 'rotate-180'}`}
         />
       </button>
     </div>
