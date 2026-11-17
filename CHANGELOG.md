@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.62 - 2026-11-17
+
 ### Changed
 
 - Domains has a new look. The list shows each domain with its Sending and Receiving status and what is left to do, with a proper empty state for a new instance. A domain's page is now two cards, Sending and Receiving, and each holds everything about itself: its Cloudflare steps while it needs setup, then its facts. Receiving lists the addresses with who can open each, so the separate Mailboxes section is gone. A card says so the moment it turns on.
