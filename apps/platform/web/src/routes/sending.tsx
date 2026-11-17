@@ -2,6 +2,8 @@ import type { ReactElement } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { ArrowRight } from 'lucide-react';
+import { Label } from '@/lib/kit';
 import { Badge, Card, Empty, PageHeader } from '@/lib/ui';
 
 export const Route = createFileRoute('/sending')({
@@ -41,6 +43,10 @@ interface RecentRow {
   created_at: number;
 }
 
+/** A secondary pill link, for a page header. */
+const linkPill =
+  'inline-flex h-[38px] items-center gap-2 rounded-full border border-line px-4 text-[13px] font-semibold text-ink transition-colors hover:bg-card';
+
 const ago = (ms: number): string => {
   const delta = Date.now() - ms;
   if (!Number.isFinite(delta) || delta < 0) return 'just now';
@@ -70,12 +76,12 @@ function Stat({
   hint?: string;
 }): ReactElement {
   return (
-    <div className="rounded-2xl border border-line-soft bg-card p-5 shadow-[0_1px_2px_rgba(30,25,18,0.04)]">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-soft">{label}</p>
-      <p className="mt-2 text-[28px] font-semibold leading-none tracking-tight tabular-nums">
+    <div className="p-5">
+      <Label>{label}</Label>
+      <p className="mt-2 text-[26px] font-semibold leading-none tracking-[-0.035em] tabular-nums text-ink">
         {value}
       </p>
-      {hint && <p className="mt-2 text-xs text-ink-soft">{hint}</p>}
+      {hint && <p className="mt-2 text-[12.5px] text-ink-soft">{hint}</p>}
     </div>
   );
 }
@@ -102,8 +108,10 @@ function DailyChart({ daily }: { daily: { day: string; n: number }[] }): ReactEl
     days.push({ key, label: WEEKDAY[d.getUTCDay()], n: byDay.get(key) ?? 0 });
   }
   const maxN = Math.max(...days.map((d) => d.n));
-  // Round the axis top to a friendly 3-step scale.
-  const step = Math.max(1, Math.ceil(Math.max(maxN, 1) / 3));
+  // Three gridlines on a round step (1, 2 or 5 times a power of ten).
+  const rough = Math.max(maxN, 1) / 3;
+  const pow = 10 ** Math.floor(Math.log10(rough));
+  const step = Math.max(1, [1, 2, 5, 10].map((m) => m * pow).find((v) => v >= rough) ?? rough);
   const top = step * 3;
 
   const W = 760;
@@ -186,10 +194,19 @@ function Overview(): ReactElement {
     r === null ? '-' : `${r.toFixed(r >= 10 ? 0 : 1)}%`;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
-      <PageHeader title="Sending overview" sub="What this instance sent, and where it stands." />
+    <div className="mx-auto max-w-5xl space-y-6">
+      <PageHeader
+        title="Overview"
+        sub="What this instance sent, and where it stands."
+        action={
+          <Link to="/emails" className={linkPill}>
+            Email log <ArrowRight aria-hidden className="h-3.5 w-3.5" />
+          </Link>
+        }
+      />
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {/* One card, four figures, hairlines between them. */}
+      <div className="grid overflow-hidden rounded-2xl border border-line-soft bg-card shadow-[0_20px_50px_-30px_rgba(30,25,18,0.2)] max-sm:divide-y sm:grid-cols-2 sm:[&>*:nth-child(odd)]:border-r lg:grid-cols-4 lg:[&>*:not(:last-child)]:border-r [&>*]:border-paper-deep max-lg:sm:[&>*:nth-child(-n+2)]:border-b">
         <Stat
           // Cloudflare's daily cap resets at midnight UTC, so this day does too.
           label="Sent today (UTC)"
@@ -226,36 +243,40 @@ function Overview(): ReactElement {
               'Loading…'
             ) : (
               <>
+                <b className="mb-1 block text-[15px] font-semibold text-ink">Nothing sent yet</b>
                 No sends in the last 14 days.{' '}
-                <Link to="/keys" className="text-accent underline">
+                <Link to="/keys" className="font-semibold text-accent-deep hover:underline">
                   Create an API key
                 </Link>{' '}
-                - the Keys page has copy-paste send snippets.
+                to start: the API keys page has copy-paste send snippets.
               </>
             )}
           </Empty>
         )}
       </Card>
 
-      <div className="grid gap-3 lg:grid-cols-[3fr_2fr]">
+      <div className="grid items-start gap-4 lg:grid-cols-[3fr_2fr]">
         <Card
           title="Recent sends"
           action={
-            <Link to="/emails" className="text-[12.5px] font-medium text-accent hover:underline">
-              Open the email log →
+            <Link
+              to="/emails"
+              className="text-[12.5px] font-semibold text-accent-deep hover:underline"
+            >
+              See all
             </Link>
           }
         >
           {recent.data?.length ? (
             <table className="w-full text-left text-[13px]">
-              <tbody className="divide-y divide-[#efe8dc]">
+              <tbody className="divide-y divide-paper-deep">
                 {recent.data.map((m) => (
                   <tr key={m.id}>
                     <td className="py-2.5 pr-3">
                       <Link
                         to="/emails/$id"
                         params={{ id: m.id }}
-                        className="font-medium hover:text-accent"
+                        className="font-medium hover:text-accent-deep"
                       >
                         {m.subject}
                       </Link>
@@ -286,7 +307,7 @@ function Overview(): ReactElement {
                   key={a.id}
                   to="/emails/$id"
                   params={{ id: a.id }}
-                  className="block rounded-[10px] bg-paper px-3 py-2.5 transition hover:bg-paper-deep/60"
+                  className="block rounded-xl border border-line-soft bg-paper px-3.5 py-2.5 transition hover:border-line"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-[12.5px] font-semibold">
@@ -310,8 +331,8 @@ function Overview(): ReactElement {
           {d && d.suppressed7d > 0 && (
             <p className="mt-3 text-xs text-ink-soft">
               {d.suppressed7d} address{d.suppressed7d > 1 ? 'es' : ''} auto-suppressed this week ·{' '}
-              <Link to="/suppressions" className="font-medium text-accent hover:underline">
-                review suppressions →
+              <Link to="/suppressions" className="font-semibold text-accent-deep hover:underline">
+                Review suppressions
               </Link>
             </p>
           )}
@@ -321,7 +342,7 @@ function Overview(): ReactElement {
           own bucket, nothing to configure. */}
       {d && (
         <p
-          className={`mt-6 text-[11.5px] ${d.backupFailed?.length ? 'text-bad' : 'text-ink-soft/80'}`}
+          className={`px-1 text-xs leading-relaxed ${d.backupFailed?.length ? 'text-bad' : 'text-ink-soft'}`}
         >
           {d.lastBackupAt && d.backupFailed?.length
             ? `Last backup (${ago(d.lastBackupAt)}) is incomplete: ${d.backupFailed.join(', ')} could not be exported. It runs again tonight at 02:00 UTC.`

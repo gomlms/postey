@@ -2,7 +2,9 @@ import { useEffect, useState, type ReactElement, type FormEvent } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
-import { api, fmtTime } from '@/lib/api';
+import { api, fmtTime, fmtWhen } from '@/lib/api';
+import { EmptyState } from '@/lib/kit';
+import { Sticker } from '@/lib/stickers';
 import {
   Button,
   ConfirmDialog,
@@ -48,7 +50,7 @@ const BADGE_TONE: Record<string, string> = {
 function ReasonBadge({ reason }: { reason: string }): ReactElement {
   return (
     <span
-      className={`inline-flex rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${BADGE_TONE[reason] ?? 'bg-paper-deep text-ink-soft'}`}
+      className={`inline-flex w-fit whitespace-nowrap rounded-full px-2.5 py-[3px] text-[10.5px] font-bold uppercase tracking-[0.06em] ${BADGE_TONE[reason] ?? 'bg-paper-deep text-ink-soft'}`}
     >
       {reason.replaceAll('_', ' ')}
     </span>
@@ -252,10 +254,13 @@ function SuppressionsPage(): ReactElement {
                     <span className="font-mono text-[10.5px] text-ink-soft">-</span>
                   )}
                 </td>
-                <td className="px-4 py-3 text-xs text-ink-soft">{fmtTime(s.created_at)}</td>
+                <td className="whitespace-nowrap px-4 py-3 text-[13px] text-ink-soft">
+                  <span title={fmtTime(s.created_at)}>{fmtWhen(s.created_at)}</span>
+                </td>
                 <td className="px-4 py-3 text-right">
                   <Button
                     variant="danger"
+                    size="sm"
                     onClick={() => onRemove(s)}
                     disabled={remove.isPending && remove.variables === s.id}
                   >
@@ -272,9 +277,26 @@ function SuppressionsPage(): ReactElement {
           )}
         </>
       ) : (
-        <Empty error={rows.error} onRetry={() => void rows.refetch()}>
-          {q || reason ? 'No suppressions match these filters.' : 'No suppressed addresses.'}
-        </Empty>
+        <>
+          {rows.error || rows.isLoading ? (
+            <Empty error={rows.error} onRetry={() => void rows.refetch()}>
+              Loading…
+            </Empty>
+          ) : q || reason ? (
+            <EmptyState title="No suppressions match these filters" className="py-10">
+              Try another reason, or clear the search.
+            </EmptyState>
+          ) : (
+            <EmptyState
+              icon={<Sticker name="suppressions" className="h-8 w-8" />}
+              title="Nobody is suppressed"
+              className="py-14"
+            >
+              When an address hard-bounces or someone marks your mail as spam, Postey adds it here
+              and stops sending to it. You can also suppress an address yourself.
+            </EmptyState>
+          )}
+        </>
       )}
 
       {adding && (

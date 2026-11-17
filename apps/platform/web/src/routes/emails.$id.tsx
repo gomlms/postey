@@ -3,7 +3,9 @@ import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Paperclip } from 'lucide-react';
 import { api, ApiError, fmtTime, fmtSize } from '@/lib/api';
-import { Badge, Card, Segmented, Table, useCopy } from '@/lib/ui';
+import { EmptyState, PageHead } from '@/lib/kit';
+import { Sticker } from '@/lib/stickers';
+import { Badge, Card, Segmented, Skeleton, Table, useCopy } from '@/lib/ui';
 
 const CodeEditor = lazy(() => import('@/lib/code-editor'));
 
@@ -111,16 +113,39 @@ function EmailDetail(): ReactElement {
     },
   });
   const m = query.data;
-  if (!m)
-    return (
-      <p className="text-sm text-ink-soft">
-        {query.isLoading
-          ? 'Loading…'
-          : query.error instanceof ApiError && query.error.status === 404
-            ? 'No email with this id.'
-            : `Couldn't load this email: ${query.error instanceof Error ? query.error.message : 'unknown error'}`}
-      </p>
+  if (!m) {
+    const gone = query.error instanceof ApiError && query.error.status === 404;
+    const back = (
+      <Link
+        to="/emails"
+        className="inline-flex items-center gap-1.5 text-accent-deep transition hover:text-ink"
+      >
+        <ArrowLeft aria-hidden className="h-3 w-3" strokeWidth={2.4} /> Emails
+      </Link>
     );
+    return (
+      <div className="mx-auto max-w-5xl space-y-6">
+        <PageHead eyebrow={back} title={gone ? 'Email not found' : 'Email'} />
+        {query.isLoading ? (
+          <div aria-busy className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
+            <Skeleton className="h-80 w-full rounded-2xl" />
+            <Skeleton className="h-80 w-full rounded-2xl" />
+          </div>
+        ) : (
+          <EmptyState
+            icon={<Sticker name="emails" className="h-8 w-8" />}
+            title={gone ? 'No email with this id' : "Couldn't load this email"}
+          >
+            {gone
+              ? 'It may be older than the log keeps, or the link was cut short.'
+              : query.error instanceof Error
+                ? query.error.message
+                : 'Something went wrong.'}
+          </EmptyState>
+        )}
+      </div>
+    );
+  }
 
   const events = [...m.events].reverse();
   const latestMetaFor = (address: string): string | null =>
@@ -129,26 +154,29 @@ function EmailDetail(): ReactElement {
     );
 
   return (
-    <div className="mx-auto max-w-6xl">
-      <Link
-        to="/emails"
-        className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-soft transition hover:text-ink"
-      >
-        <ArrowLeft className="h-3.5 w-3.5" /> Emails
-      </Link>
-
-      <div className="mb-5 mt-2.5 flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-[21px] font-semibold text-ink">{m.subject}</h1>
-          <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-ink-soft">
+    <div className="mx-auto max-w-5xl space-y-6">
+      <PageHead
+        eyebrow={
+          <Link
+            to="/emails"
+            className="inline-flex items-center gap-1.5 text-accent-deep transition hover:text-ink"
+          >
+            <ArrowLeft aria-hidden className="h-3 w-3" strokeWidth={2.4} /> Emails
+          </Link>
+        }
+        title={
+          <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+            <span className="min-w-0">{m.subject}</span>
+            <Badge status={m.status} />
+          </span>
+        }
+        sub={
+          <span className="flex items-center gap-2 font-mono text-xs">
             {m.id}
             <CopyId id={m.id} />
-          </div>
-        </div>
-        <div className="pt-1">
-          <Badge status={m.status} />
-        </div>
-      </div>
+          </span>
+        }
+      />
 
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
         {/* main column */}

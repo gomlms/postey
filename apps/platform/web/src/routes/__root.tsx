@@ -24,7 +24,7 @@ interface NavItem {
 
 /* One sidebar for both capabilities. Domains on top (the home page - the one
  * object both capabilities hang off), then the two capabilities in the order
- * they get set up: Sending, and the Inbox that a domain's Receiving card
+ * they get set up: Transactional Email (sending), and the Inbox that a domain's Receiving card
  * turns on - then the developer surface both share. */
 const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = [
   {
@@ -35,7 +35,7 @@ const SECTIONS: { label: string | null; items: NavItem[]; inbox?: boolean }[] = 
     ],
   },
   {
-    label: 'Sending',
+    label: 'Transactional Email',
     items: [
       { to: '/sending', label: 'Overview', icon: 'overview' },
       { to: '/emails', label: 'Emails', icon: 'emails' },

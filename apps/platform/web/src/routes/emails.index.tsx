@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
-import { api, fmtTime } from '@/lib/api';
-import { Badge, Dropdown, Empty, PageHeader, Table } from '@/lib/ui';
+import { api, fmtTime, fmtWhen } from '@/lib/api';
+import { EmptyState } from '@/lib/kit';
+import { Sticker } from '@/lib/stickers';
+import { Badge, Dropdown, Empty, FilterChip, PageHeader, Table } from '@/lib/ui';
 
 /* Every filter lives in the URL, so opening an email and pressing Back
  * returns to the same filtered log, and a filtered view can be shared. The
@@ -89,6 +91,10 @@ const STATUS_ORDER = [
 ];
 
 const PAGE_SIZE = 50;
+
+/** A link styled as the primary button. */
+const primaryPill =
+  'inline-flex h-[38px] items-center rounded-full bg-accent-deep px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#d02c4b]';
 
 /** Raw fetch that keeps the cursor - api.get unwraps `.data` and would lose it. */
 const fetchMessages = (params: URLSearchParams): Promise<MessagePage> =>
@@ -186,7 +192,7 @@ function EmailsPage(): ReactElement {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
+    <div className="mx-auto max-w-5xl space-y-5">
       <PageHeader title="Emails" sub="Every send with its status and delivery timeline." />
 
       {/* filter toolbar */}
@@ -197,7 +203,7 @@ function EmailsPage(): ReactElement {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search subject, recipient, or sender…"
-            className="w-full rounded-[10px] border border-line bg-card py-2 pl-9 pr-3.5 text-sm text-ink outline-none transition placeholder:text-ink-soft/45 focus:border-accent focus:ring-2 focus:ring-accent/15"
+            className="h-[38px] w-full rounded-full border border-line bg-card pl-9 pr-3.5 text-sm text-ink outline-none transition placeholder:text-ink-soft/45 focus:border-accent focus:ring-2 focus:ring-accent/15"
           />
         </div>
         <Dropdown value={dateKey} options={DATE_OPTIONS} onChange={(v) => setSearch({ date: v })} />
@@ -222,7 +228,7 @@ function EmailsPage(): ReactElement {
       </div>
 
       {/* status chips */}
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-wrap items-center gap-1.5">
         <StatusChip
           label="All"
           count={total}
@@ -242,7 +248,7 @@ function EmailsPage(): ReactElement {
           <button
             type="button"
             onClick={resetFilters}
-            className="ml-auto rounded-full px-3 py-1 text-xs font-medium text-accent transition hover:bg-accent-soft"
+            className="ml-auto h-[30px] rounded-full px-3 text-[12.5px] font-semibold text-accent-deep transition hover:bg-accent-soft"
           >
             Reset filters
           </button>
@@ -263,14 +269,14 @@ function EmailsPage(): ReactElement {
                   type="button"
                   onClick={() => void messages.fetchNextPage()}
                   disabled={messages.isFetchingNextPage}
-                  className="rounded-lg border border-line bg-card px-4 py-1.5 text-xs font-medium text-ink-soft transition hover:bg-paper hover:text-ink disabled:opacity-50"
+                  className="h-8 rounded-full border border-line px-3.5 text-[12.5px] font-semibold text-ink transition hover:bg-paper disabled:opacity-50"
                 >
                   {messages.isFetchingNextPage ? 'Loading…' : `Load ${PAGE_SIZE} more`}
                 </button>
               ) : (
-                <span>end of results</span>
+                <span>End of results</span>
               )}
-              <span>newest first</span>
+              <span>Newest first</span>
             </>
           }
         >
@@ -280,22 +286,22 @@ function EmailsPage(): ReactElement {
                 <Link
                   to="/emails/$id"
                   params={{ id: m.id }}
-                  className="font-medium hover:text-accent"
+                  className="font-medium hover:text-accent-deep"
                 >
                   {(JSON.parse(m.to_json) as string[])[0]}
                   {m.recipient_count > 1 ? ` +${m.recipient_count - 1}` : ''}
                 </Link>
-                <p className="mt-0.5 font-mono text-[10.5px] text-ink-soft/80">{m.id}</p>
+                <p className="mt-0.5 font-mono text-[11px] text-ink-soft">{m.id}</p>
               </td>
               <td className="max-w-[260px] truncate px-4 py-2.5 text-ink-soft">{m.subject}</td>
               <td className="max-w-[200px] px-4 py-2.5">
                 {m.sent_by ? (
                   <span className="block truncate text-xs text-ink">{m.sent_by}</span>
                 ) : (
-                  <span className="text-xs text-ink-soft/60">API</span>
+                  <span className="block text-xs text-ink-soft">API</span>
                 )}
                 {templateSlug(m.template_id) && (
-                  <span className="mt-0.5 inline-block rounded-md border border-line-soft bg-paper px-1.5 py-0.5 font-mono text-[10.5px] text-ink-soft">
+                  <span className="mt-1 inline-block rounded-md bg-paper-deep px-1.5 py-px font-mono text-[11px] text-ink-soft">
                     {templateSlug(m.template_id)}
                   </span>
                 )}
@@ -306,20 +312,38 @@ function EmailsPage(): ReactElement {
                   <p className="mt-1 font-mono text-[10.5px] text-bad">{m.error_code}</p>
                 )}
               </td>
-              <td className="whitespace-nowrap px-4 py-2.5 text-xs text-ink-soft">
-                {fmtTime(m.created_at)}
+              <td className="whitespace-nowrap px-4 py-2.5 text-[13px] text-ink-soft">
+                <span title={fmtTime(m.created_at)}>{fmtWhen(m.created_at)}</span>
               </td>
             </tr>
           ))}
         </Table>
       ) : (
-        <Empty error={messages.error} onRetry={() => void messages.refetch()}>
-          {messages.isLoading
-            ? 'Loading…'
-            : total === 0 && !qDebounced && !status
-              ? 'No emails in this window yet.'
-              : 'No emails match these filters.'}
-        </Empty>
+        <>
+          {messages.error || messages.isLoading ? (
+            <Empty error={messages.error} onRetry={() => void messages.refetch()}>
+              Loading…
+            </Empty>
+          ) : filtersActive ? (
+            <EmptyState title="No emails match these filters" className="py-10">
+              Try a wider date range, or reset the filters.
+            </EmptyState>
+          ) : (
+            <EmptyState
+              icon={<Sticker name="emails" className="h-8 w-8" />}
+              title="No emails in the last 30 days"
+              action={
+                <Link to="/keys" className={primaryPill}>
+                  Create an API key
+                </Link>
+              }
+              className="py-14"
+            >
+              Every email your apps send shows up here with its status and delivery timeline. The
+              API keys page has copy-paste snippets to send the first one.
+            </EmptyState>
+          )}
+        </>
       )}
     </div>
   );
@@ -337,20 +361,11 @@ function StatusChip({
   onClick: () => void;
 }): ReactElement {
   return (
-    <button
-      type="button"
+    <FilterChip
+      active={active}
       onClick={onClick}
-      aria-pressed={active}
-      className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition ${
-        active ? 'bg-paper-deeper font-semibold text-ink' : 'text-ink-soft hover:text-ink'
-      }`}
-    >
-      {label}
-      <span
-        className={`font-mono text-[10px] tabular-nums ${active ? 'text-ink-soft' : 'text-ink-soft/60'}`}
-      >
-        {count}
-      </span>
-    </button>
+      label={label.charAt(0).toUpperCase() + label.slice(1)}
+      count={count}
+    />
   );
 }

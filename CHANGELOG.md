@@ -6,6 +6,13 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Changed
+
+- The Sending group in the sidebar is now called Transactional Email.
+- Overview, Emails, Templates and Suppressions have the same new look as Domains and Members: the larger page header, pill buttons, status badges and cards. Overview shows its four figures in one card and its chart uses round steps. A single email's page has a proper header and is the same width as the other pages.
+- Templates, Suppressions and the email log explain themselves when empty, with a button for the first step where there is one.
+- Buttons, tables, cards and status badges are restyled everywhere, so API keys, Webhooks and the MCP server page pick up the new look too.
+
 ## 0.0.63 - 2026-11-17
 
 ### Changed

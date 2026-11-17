@@ -117,8 +117,10 @@ export function Layer({
   );
 }
 import { STATUS_COLORS } from './api';
+import { DOT_GRID, PageHead } from './kit';
 
-/** Consistent page header: title, optional one-line description, action slot. */
+/** Consistent page header: title, optional one-line description, action
+ *  slot, then the hairline rule. The kit's header, under its older name. */
 export function PageHeader({
   title,
   sub,
@@ -128,22 +130,15 @@ export function PageHeader({
   sub?: ReactNode;
   action?: ReactNode;
 }): ReactElement {
-  return (
-    <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
-      <div className="min-w-0">
-        <h1 className="text-[22px] font-semibold text-ink">{title}</h1>
-        {sub && <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-soft">{sub}</p>}
-      </div>
-      {action && <div className="flex shrink-0 items-center gap-2 pt-0.5">{action}</div>}
-    </div>
-  );
+  return <PageHead title={title} sub={sub} action={action} />;
 }
 
 export function Badge({ status }: { status: string }): ReactElement {
   return (
     <span
-      className={`inline-block rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${STATUS_COLORS[status] ?? 'bg-ink/8 text-ink-soft'}`}
+      className={`inline-flex w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-[3px] text-[10.5px] font-bold uppercase tracking-[0.06em] ${STATUS_COLORS[status] ?? 'bg-paper-deep text-ink-soft'}`}
     >
+      <span className="h-1.5 w-1.5 rounded-full bg-current" />
       {status}
     </span>
   );
@@ -161,10 +156,14 @@ export function Card({
   children: ReactNode;
 }): ReactElement {
   return (
-    <div className="rounded-2xl border border-line-soft bg-card p-6 shadow-[0_1px_2px_rgba(30,25,18,0.04)]">
+    <div className="rounded-2xl border border-line-soft bg-card px-6 py-5 shadow-[0_20px_50px_-30px_rgba(30,25,18,0.2)]">
       {(title || action) && (
         <div className={`flex items-center justify-between gap-4 ${sub ? 'mb-1' : 'mb-4'}`}>
-          {title ? <h2 className="text-[15px] font-semibold text-ink">{title}</h2> : <span />}
+          {title ? (
+            <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-ink">{title}</h2>
+          ) : (
+            <span />
+          )}
           {action}
         </div>
       )}
@@ -179,25 +178,30 @@ export function Button({
   onClick,
   type = 'button',
   variant = 'primary',
+  size = 'md',
   disabled,
 }: {
   children: ReactNode;
   onClick?: () => void;
   type?: 'button' | 'submit';
   variant?: 'primary' | 'ghost' | 'danger';
+  /** `sm` for a button inside a table row or a card. */
+  size?: 'sm' | 'md';
   disabled?: boolean;
 }): ReactElement {
   const styles = {
-    primary: 'bg-accent text-white hover:bg-accent-deep',
-    ghost: 'border border-line bg-card text-ink hover:bg-paper',
-    danger: 'border border-bad/25 bg-card text-bad hover:bg-bad-soft/60',
+    primary: 'bg-accent-deep text-white hover:bg-[#d02c4b]',
+    ghost: 'border border-line text-ink hover:bg-card',
+    danger: 'border border-line text-bad hover:border-transparent hover:bg-bad-soft',
   };
   return (
     <button
       type={type}
       onClick={onClick}
       disabled={disabled}
-      className={`whitespace-nowrap rounded-[10px] px-4 py-2 text-[13.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${styles[variant]}`}
+      className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full font-semibold ${
+        size === 'sm' ? 'h-8 px-3.5 text-[12.5px]' : 'h-[38px] px-4 text-[13px]'
+      } transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 disabled:cursor-not-allowed disabled:opacity-55 ${styles[variant]}`}
     >
       {children}
     </button>
@@ -396,16 +400,16 @@ export function Segmented<T extends string>({
   onChange: (v: T) => void;
 }): ReactElement {
   return (
-    <div className="flex gap-0.5 rounded-full border border-line-soft bg-paper p-0.5 text-xs font-semibold">
+    <div className="inline-flex gap-0.5 rounded-full bg-paper-deep p-[3px] text-[12.5px]">
       {options.map((v) => (
         <button
           key={v}
           type="button"
           onClick={() => onChange(v)}
-          className={`rounded-full px-3 py-1 transition ${
+          className={`h-7 rounded-full px-3 transition ${
             value === v
-              ? 'bg-card text-ink shadow-[0_1px_2px_rgba(30,25,18,0.08)]'
-              : 'text-ink-soft hover:text-ink'
+              ? 'bg-card font-semibold text-ink shadow-[0_1px_2px_rgba(30,25,18,0.12)]'
+              : 'font-medium text-ink-soft hover:text-ink'
           }`}
         >
           {v}
@@ -426,24 +430,26 @@ export function Table({
   foot?: ReactNode;
 }): ReactElement {
   return (
-    <div className="overflow-x-auto rounded-2xl border border-line-soft bg-card shadow-[0_1px_2px_rgba(30,25,18,0.04)]">
+    <div className="overflow-x-auto rounded-2xl border border-line-soft bg-card shadow-[0_20px_50px_-30px_rgba(30,25,18,0.2)]">
       <table className="w-full text-left text-sm">
         <thead>
-          <tr className="border-b border-line-soft">
+          <tr className="border-b border-paper-deep">
             {head.map((h, i) => (
               <th
                 key={`${h}-${i}`}
-                className="px-4 py-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-soft"
+                className="px-5 py-3 font-mono text-[10.5px] font-semibold uppercase tracking-[0.1em] text-ink-soft"
               >
                 {h}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-[#efe8dc]">{children}</tbody>
+        <tbody className="divide-y divide-paper-deep [&_td:first-child]:pl-5 [&_td:last-child]:pr-5">
+          {children}
+        </tbody>
       </table>
       {foot && (
-        <div className="flex items-center justify-between gap-3 border-t border-line-soft px-4 py-2.5 text-xs text-ink-soft">
+        <div className="flex items-center justify-between gap-3 border-t border-paper-deep px-5 py-3 text-xs text-ink-soft">
           {foot}
         </div>
       )}
@@ -487,7 +493,7 @@ export function Empty({
           <button
             type="button"
             onClick={onRetry}
-            className="mt-3 rounded-[10px] border border-bad/25 bg-card px-4 py-1.5 text-[13px] font-medium text-bad transition hover:bg-bad-soft/60"
+            className="mt-3 h-8 rounded-full border border-bad/25 bg-card px-3.5 text-[12.5px] font-semibold text-bad transition hover:bg-bad-soft/60"
           >
             Try again
           </button>
@@ -496,7 +502,10 @@ export function Empty({
     );
   }
   return (
-    <div className="rounded-2xl border border-dashed border-line bg-card/50 py-14 text-center text-sm text-ink-soft">
+    <div
+      style={DOT_GRID}
+      className="rounded-2xl border border-dashed border-line px-6 py-14 text-center text-[13.5px] leading-relaxed text-ink-soft"
+    >
       {children}
     </div>
   );
@@ -520,15 +529,16 @@ export function FilterChip({
     <button
       type="button"
       onClick={onClick}
-      className={`flex items-center gap-2 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-[12.5px] font-semibold transition ${
-        active ? 'border-ink bg-ink text-white' : 'border-line bg-card text-ink-soft hover:text-ink'
+      aria-pressed={active}
+      className={`flex h-[30px] items-center gap-2 whitespace-nowrap rounded-full border px-3 text-[12.5px] font-medium transition ${
+        active
+          ? 'border-ink-deep bg-ink-deep text-cream'
+          : 'border-line text-ink-soft hover:bg-card hover:text-ink'
       }`}
     >
       {dot && <span className={`h-[7px] w-[7px] rounded-full ${dot}`} />}
       {label}
-      {count !== undefined && (
-        <span className="font-mono text-[10.5px] font-bold opacity-65">{count}</span>
-      )}
+      {count !== undefined && <span className="text-[12px] opacity-70">{count}</span>}
     </button>
   );
 }

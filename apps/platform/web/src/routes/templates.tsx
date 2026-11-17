@@ -2,7 +2,9 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactElement
 import { createFileRoute } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
-import { api, fmtTime } from '@/lib/api';
+import { api, fmtTime, fmtWhen } from '@/lib/api';
+import { EmptyState } from '@/lib/kit';
+import { Sticker } from '@/lib/stickers';
 import {
   Button,
   ConfirmDialog,
@@ -304,13 +306,15 @@ function TemplatesPage(): ReactElement {
               <td className="max-w-[220px] truncate px-4 py-3 text-ink-soft">{t.subject}</td>
               <td className="px-4 py-3 text-xs text-ink-soft">{t.domain_name ?? 'shared'}</td>
               <td className="px-4 py-3 font-mono text-xs">v{t.version}</td>
-              <td className="px-4 py-3 text-xs text-ink-soft">{fmtTime(t.updated_at)}</td>
+              <td className="whitespace-nowrap px-4 py-3 text-[13px] text-ink-soft">
+                <span title={fmtTime(t.updated_at)}>{fmtWhen(t.updated_at)}</span>
+              </td>
               <td className="px-4 py-3 text-right">
                 <div className="flex justify-end gap-2">
-                  <Button variant="ghost" onClick={() => openEdit(t)}>
+                  <Button variant="ghost" size="sm" onClick={() => openEdit(t)}>
                     Edit
                   </Button>
-                  <Button variant="danger" onClick={() => setDeleting(t)}>
+                  <Button variant="danger" size="sm" onClick={() => setDeleting(t)}>
                     Delete
                   </Button>
                 </div>
@@ -319,9 +323,23 @@ function TemplatesPage(): ReactElement {
           ))}
         </Table>
       ) : (
-        <Empty error={templates.error} onRetry={() => void templates.refetch()}>
-          {templates.isLoading ? 'Loading…' : 'No templates yet - create one to send by slug.'}
-        </Empty>
+        <>
+          {templates.error || templates.isLoading ? (
+            <Empty error={templates.error} onRetry={() => void templates.refetch()}>
+              Loading…
+            </Empty>
+          ) : (
+            <EmptyState
+              icon={<Sticker name="templates" className="h-8 w-8" />}
+              title="No templates yet"
+              action={<Button onClick={openNew}>New template</Button>}
+              className="py-14"
+            >
+              A template keeps an email&apos;s subject and body here, with {'{{variables}}'} you
+              fill in at send time. Your app then sends by its slug instead of shipping HTML.
+            </EmptyState>
+          )}
+        </>
       )}
 
       {editing && (
