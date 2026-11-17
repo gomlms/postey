@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.64 - 2026-11-17
+
 ### Changed
 
 - The Sending group in the sidebar is now called Transactional Email.
