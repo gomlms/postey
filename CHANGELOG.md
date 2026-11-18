@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.65 - 2026-11-18
+
 ### Changed
 
 - The inbox fills the whole area beside the sidebar instead of sitting in a card with a margin around it.
