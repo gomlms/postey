@@ -6,6 +6,13 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Changed
+
+- The inbox fills the whole area beside the sidebar instead of sitting in a card with a margin around it.
+- In the sidebar, each domain under All mail is a row of its own with its addresses beneath it. Its plus button adds an address on that domain.
+- The inbox list has two tabs, All and Unread. The Awaiting reply tab is gone; conversations still carry their "awaiting reply" label.
+- Removing an address is done from the domain's Mailboxes tab only. The remove button in the inbox is gone.
+
 ## 0.0.64 - 2026-11-17
 
 ### Changed

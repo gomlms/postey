@@ -44,6 +44,8 @@ interface InboxSearch {
   addr?: string;
   msg?: string;
   new?: boolean;
+  /** With `new`: the domain the new address starts on. */
+  domain?: string;
 }
 
 export const Route = createFileRoute('/inbox')({
@@ -51,6 +53,7 @@ export const Route = createFileRoute('/inbox')({
     ...(typeof s.addr === 'string' ? { addr: s.addr } : {}),
     ...(typeof s.msg === 'string' ? { msg: s.msg } : {}),
     ...(s.new ? { new: true } : {}),
+    ...(s.new && typeof s.domain === 'string' ? { domain: s.domain } : {}),
   }),
   component: InboxPage,
 });
@@ -114,7 +117,7 @@ interface Conversation {
 
 /* ── conversation list ───────────────────────────────────────────── */
 
-type ListFilter = 'all' | 'unread' | 'turn';
+type ListFilter = 'all' | 'unread';
 
 const isUnread = (m: MessageRow): boolean => m.direction === 'inbound' && !m.read_at;
 /** They spoke last on a thread they're part of - the ball is in our court. */
@@ -230,7 +233,7 @@ function ConversationRow({
 }
 
 function InboxPage(): ReactElement {
-  const { addr, msg, new: newParam } = Route.useSearch();
+  const { addr, msg, new: newParam, domain: newDomain } = Route.useSearch();
   const navigate = useNavigate({ from: '/inbox' });
   const qc = useQueryClient();
   const me = useMe();
@@ -308,35 +311,15 @@ function InboxPage(): ReactElement {
     ? []
     : (addresses.data ?? []).filter((a) => a.domain_status && a.domain_status !== 'active');
 
-  const [removing, setRemoving] = useState(false);
   const [composing, setComposing] = useState(false);
-  // The stored-message total is only fetched for the remove confirmation.
-  const removeStats = useQuery({
-    queryKey: ['inbox-address', addr],
-    queryFn: () => api.get<{ message_count: number }>(`/api/inbox/addresses/${addr}`),
-    enabled: removing && Boolean(addr),
-  });
-  const removeAddress = useMutation({
-    mutationFn: () => api.delete(`/api/inbox/addresses/${addr}`),
-    // Caches refresh wherever you are; leaving the removed address's view
-    // happens in mutate()'s callback, which is dropped if you've moved on.
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['inbox-addresses'] });
-      void qc.invalidateQueries({ queryKey: ['inbox-messages'] });
-    },
-  });
-
   const [filter, setFilter] = useState<ListFilter>('all');
   /* Counted from the loaded conversations, so they're shown only when that
    * is all of them: with older pages unloaded, "Unread 0" could be wrong. */
   const complete = Boolean(messages.data) && !pages.hasNextPage;
   const counts = {
     unread: complete ? (messages.data?.filter(isUnread).length ?? 0) : undefined,
-    turn: complete ? (messages.data?.filter(isYourTurn).length ?? 0) : undefined,
   };
-  const shown = messages.data?.filter((m) =>
-    filter === 'unread' ? isUnread(m) : filter === 'turn' ? isYourTurn(m) : true
-  );
+  const shown = messages.data?.filter((m) => (filter === 'unread' ? isUnread(m) : true));
   const addressLabel = useMemo(() => {
     const map = new Map<string, string>();
     for (const a of addresses.data ?? []) map.set(a.id, `${a.local_part}@`);
@@ -365,7 +348,9 @@ function InboxPage(): ReactElement {
   );
 
   return (
-    <div className="flex h-[calc(100dvh-100px)] gap-0 overflow-hidden rounded-2xl border border-line-soft bg-card shadow-[0_1px_2px_rgba(30,25,18,0.04)] md:h-[calc(100vh-72px)]">
+    // Fills the main column edge to edge: the full window height beside the
+    // sidebar, or what's left under the 53px menu bar on a phone.
+    <div className="flex h-[calc(100dvh-53px)] gap-0 overflow-hidden bg-card md:h-dvh">
       {/* conversation list */}
       <div
         className={`w-full shrink-0 flex-col border-r border-line-soft md:flex md:w-[320px] ${
@@ -419,22 +404,11 @@ function InboxPage(): ReactElement {
                   <SquarePen className="h-3 w-3" /> New
                 </button>
               )}
-              {admin && selectedAddress && (
-                <button
-                  type="button"
-                  aria-label={`Remove ${title}`}
-                  onClick={() => setRemoving(true)}
-                  className="rounded-lg p-1.5 text-ink-soft/70 transition hover:bg-bad-soft hover:text-bad"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              )}
             </div>
           </div>
           <div className="mt-2.5 flex gap-0.5">
             {filterTab('all', 'All')}
             {filterTab('unread', 'Unread', counts.unread)}
-            {filterTab('turn', 'Awaiting reply', counts.turn)}
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -482,7 +456,7 @@ function InboxPage(): ReactElement {
             </div>
           ) : messages.data?.length ? (
             <div className="px-4 py-8 text-center text-xs leading-relaxed text-ink-soft">
-              {filter === 'unread' ? 'No unread mail.' : 'Nothing is waiting on you.'}
+              No unread mail.
             </div>
           ) : (
             <div className="px-4 py-8 text-center text-xs leading-relaxed text-ink-soft">
@@ -540,7 +514,10 @@ function InboxPage(): ReactElement {
 
       {creating && (
         <NewAddressModal
-          onClose={() => void navigate({ search: (prev) => ({ ...prev, new: undefined }) })}
+          domainId={newDomain}
+          onClose={() =>
+            void navigate({ search: (prev) => ({ ...prev, new: undefined, domain: undefined }) })
+          }
         />
       )}
 
@@ -556,35 +533,6 @@ function InboxPage(): ReactElement {
             void navigate({ search: (prev) => ({ ...prev, msg: id }) });
           }}
         />
-      )}
-
-      {removing && selectedAddress && (
-        <ConfirmDialog
-          title={`Remove ${title}?`}
-          sub="This cannot be undone."
-          confirmLabel="Remove address"
-          busy={removeAddress.isPending}
-          onConfirm={() =>
-            removeAddress.mutate(undefined, {
-              onSuccess: () => {
-                setRemoving(false);
-                void navigate({ search: {} });
-              },
-            })
-          }
-          onCancel={() => setRemoving(false)}
-        >
-          <p className="text-[12.5px] leading-relaxed text-ink-soft">
-            Mail to this address bounces again with "not monitored", and its{' '}
-            {removeStats.data
-              ? `${removeStats.data.message_count} stored message${
-                  Number(removeStats.data.message_count) === 1 ? '' : 's'
-                }`
-              : 'stored messages'}{' '}
-            (bodies included) are deleted. Replies you sent stay in the email log.
-          </p>
-          <ErrorNote error={removeAddress.error} />
-        </ConfirmDialog>
       )}
     </div>
   );
@@ -1653,7 +1601,14 @@ function SetupCard(): ReactElement {
 
 /* ── new address ─────────────────────────────────────────────────── */
 
-function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
+function NewAddressModal({
+  domainId: startDomainId,
+  onClose,
+}: {
+  /** The domain to start on, when opened from a domain's + in the sidebar. */
+  domainId?: string;
+  onClose: () => void;
+}): ReactElement {
   const qc = useQueryClient();
   const navigate = useNavigate({ from: '/inbox' });
   const domains = useQuery({
@@ -1662,7 +1617,7 @@ function NewAddressModal({ onClose }: { onClose: () => void }): ReactElement {
   });
   const list = domains.data?.filter((d) => d.status !== 'archived') ?? [];
   const [local, setLocal] = useState('');
-  const [domainId, setDomainId] = useState('');
+  const [domainId, setDomainId] = useState(startDomainId ?? '');
   const chosen = list.find((d) => d.id === domainId) ?? list[0];
 
   const create = useMutation({

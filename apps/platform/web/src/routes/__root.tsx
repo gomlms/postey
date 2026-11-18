@@ -151,6 +151,20 @@ const unreadDot = (has: boolean): ReactElement | null =>
     />
   ) : null;
 
+/* The Domains sticker redrawn for 14px: at that size the sticker's own
+ * outline would be a hairline. */
+function DomainGlobe(): ReactElement {
+  return (
+    <svg viewBox="0 0 14 14" className="h-3.5 w-3.5 shrink-0" aria-hidden>
+      <g fill="none" stroke="#2a2622" strokeWidth="1.2">
+        <circle cx="7" cy="7" r="5.6" fill="#d5e3cf" />
+        <ellipse cx="7" cy="7" rx="2.4" ry="5.6" fill="#fffaf2" />
+        <path d="M1.4 7h11.2" />
+      </g>
+    </svg>
+  );
+}
+
 function InboxNav({
   active,
   addr,
@@ -185,51 +199,63 @@ function InboxNav({
           <Skeleton className="h-3 w-24" />
         </div>
       )}
-      {/* Addresses hang off "All mail" on a tree line dropped from its icon:
-          each domain is a caption with a rule, its addresses the rows below. */}
+      {/* Each domain is a row of its own under "All mail", with its addresses
+          on a short tree line dropped from the domain's globe. */}
       {(groups.length > 0 || !member) && (
-        <div className="ml-[19px] mt-[3px] flex flex-col gap-px border-l-[1.5px] border-[#d3c9b8] py-px pl-[11px]">
-          {groups.map(([domainName, rows], gi) => (
-            <div key={domainName} className="flex flex-col gap-px">
-              <div
-                className={`flex items-center gap-1.5 px-[9px] pb-[3px] text-[10.5px] font-medium text-ink-soft after:h-px after:flex-1 after:bg-line ${
-                  gi === 0 ? 'pt-1' : 'pt-2'
-                } ${member ? 'uppercase tracking-[0.08em]' : 'font-mono'}`}
-              >
+        <div className="ml-[19px] flex min-w-0 flex-col">
+          {groups.map(([domainName, rows]) => (
+            <div key={domainName} className="flex min-w-0 flex-col">
+              <div className="mt-1 flex min-w-0 items-center gap-2 py-[5px] pl-[9px] pr-1 text-[12.5px] font-semibold text-ink">
+                {!member && <DomainGlobe />}
                 <span className="truncate">{domainName}</span>
-              </div>
-              {rows.map((a) => {
-                const rowActive = active && addr === a.id;
-                const unreadRow = Boolean(a.has_unread);
-                return (
+                {!member && rows[0] && (
                   <Link
-                    key={a.id}
                     to="/inbox"
-                    search={{ addr: a.id }}
-                    className={`flex items-center gap-2 rounded-lg px-[9px] py-[5px] font-mono text-[12.5px] transition ${
-                      rowActive
-                        ? 'bg-nav-on font-semibold text-ink'
-                        : `hover:bg-nav-hover hover:text-ink ${
-                            unreadRow ? 'font-semibold text-ink' : 'text-ink-soft'
-                          }`
-                    }`}
+                    search={{ new: true, domain: rows[0].domain_id }}
+                    aria-label={`New address on ${domainName}`}
+                    title={`New address on ${domainName}`}
+                    className="-my-0.5 ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-ink-soft transition hover:bg-nav-hover hover:text-ink"
                   >
-                    <span className="truncate">
-                      {a.local_part}@{member ? a.domain_name : ''}
-                    </span>
-                    {unreadDot(unreadRow)}
+                    <Plus className="h-3 w-3" strokeWidth={2.5} />
                   </Link>
-                );
-              })}
+                )}
+              </div>
+              <div
+                className={`flex flex-col gap-px border-l-[1.5px] border-[#d3c9b8] pl-[9px] ${
+                  member ? 'ml-[9px]' : 'ml-[15px]'
+                }`}
+              >
+                {rows.map((a) => {
+                  const rowActive = active && addr === a.id;
+                  const unreadRow = Boolean(a.has_unread);
+                  return (
+                    <Link
+                      key={a.id}
+                      to="/inbox"
+                      search={{ addr: a.id }}
+                      className={`flex items-center gap-2 rounded-lg px-[9px] py-[5px] font-mono text-[12.5px] transition ${
+                        rowActive
+                          ? 'bg-nav-on font-semibold text-ink'
+                          : `hover:bg-nav-hover hover:text-ink ${
+                              unreadRow ? 'font-semibold text-ink' : 'text-ink-soft'
+                            }`
+                      }`}
+                    >
+                      <span className="truncate">
+                        {a.local_part}@{member ? a.domain_name : ''}
+                      </span>
+                      {unreadDot(unreadRow)}
+                    </Link>
+                  );
+                })}
+              </div>
             </div>
           ))}
           {!member && (
             <Link
               to="/inbox"
               search={{ new: true }}
-              className={`flex items-center gap-2 rounded-lg px-[9px] py-[5px] text-[12.5px] font-medium text-ink-soft transition hover:bg-nav-hover hover:text-ink ${
-                groups.length > 0 ? 'mt-[5px]' : ''
-              }`}
+              className="mt-[5px] flex items-center gap-2 rounded-lg px-[9px] py-[5px] text-[12.5px] font-medium text-ink-soft transition hover:bg-nav-hover hover:text-ink"
             >
               <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-[1.5px] border-dashed border-[#a79f92]">
                 <Plus className="h-2.5 w-2.5" strokeWidth={3} />
@@ -424,7 +450,11 @@ function RootLayout(): ReactElement {
         {admin && <UpdateCard />}
         <AccountMenu email={me.data?.email} admin={admin} />
       </aside>
-      <main className="min-w-0 flex-1 px-4 py-5 md:px-10 md:py-9">
+      {/* The inbox is a full-bleed pane against the sidebar; every other page
+          sits in the padded column. */}
+      <main
+        className={`min-w-0 flex-1 ${path.startsWith('/inbox') ? '' : 'px-4 py-5 md:px-10 md:py-9'}`}
+      >
         <Outlet />
       </main>
     </div>
