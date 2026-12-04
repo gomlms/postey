@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.66 - 2026-12-04
+
 ### Fixed
 
 - Received mail with a header built to be slow to decode can no longer tie up the inbound worker: the mail parser is updated to a version that reads such headers in linear time.
