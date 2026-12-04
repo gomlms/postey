@@ -6,6 +6,12 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Fixed
+
+- Switching between conversations in the inbox is much faster. A conversation starts loading as soon as you point at it, so it usually opens instantly, and opening the one already on screen no longer reloads it.
+- Opening unread mail no longer reloads the whole conversation list; the row and the unread counts update in place.
+- The server loads a conversation with fewer database round trips, and no longer waits to mark mail read before answering.
+
 ## 0.0.66 - 2026-12-04
 
 ### Fixed

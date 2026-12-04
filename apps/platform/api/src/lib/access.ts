@@ -132,6 +132,7 @@ const MEMBER_ROUTES: [string, RegExp][] = [
   ['GET', /^\/api\/inbox\/messages\/[^/]+$/],
   ['GET', /^\/api\/inbox\/messages\/[^/]+\/attachments\/[^/]+$/],
   ['GET', /^\/api\/inbox\/conversations\/[^/]+$/],
+  ['POST', /^\/api\/inbox\/read$/],
   ['POST', /^\/api\/inbox\/compose$/],
   ['POST', /^\/api\/inbox\/messages\/[^/]+\/reply$/],
   // Attachments of our own sent mail, shown inside conversations.

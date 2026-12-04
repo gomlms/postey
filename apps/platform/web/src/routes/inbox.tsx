@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -115,6 +121,52 @@ interface Conversation {
   messages: ConvMessage[];
 }
 
+/* ── conversation data ───────────────────────────────────────────── */
+
+/* Conversations are always fetched with ?peek=1, so loading one (on hover,
+ * ahead of the click) never marks mail read. Reading is a separate POST,
+ * sent once the reader actually opens the thread. */
+const conversationQuery = (id: string) => ({
+  queryKey: ['inbox-conversation', id] as const,
+  queryFn: () => api.get<Conversation>(`/api/inbox/conversations/${id}?peek=1`),
+  staleTime: 30_000,
+});
+
+type MessagePages = { pages: { data: MessageRow[]; next_before: number | null }[] };
+
+/** Marks the conversation's unread mail read: the row, the cached thread
+ *  and the badges update at once; the server catches up behind them. */
+function markConversationRead(qc: QueryClient, d: Conversation): void {
+  const ids = d.messages.filter((m) => m.kind === 'inbound' && !m.read_at).map((m) => m.id);
+  if (ids.length === 0) return;
+  const now = Date.now();
+  qc.setQueriesData<MessagePages>({ queryKey: ['inbox-messages'] }, (old) =>
+    old
+      ? {
+          ...old,
+          pages: old.pages.map((pg) => ({
+            ...pg,
+            data: pg.data.map((r) => (r.id === d.seed && !r.read_at ? { ...r, read_at: now } : r)),
+          })),
+        }
+      : old
+  );
+  qc.setQueryData<Conversation>(['inbox-conversation', d.seed], (old) =>
+    old
+      ? {
+          ...old,
+          messages: old.messages.map((m) =>
+            ids.includes(m.id) ? { ...m, read_at: m.read_at ?? now } : m
+          ),
+        }
+      : old
+  );
+  void api
+    .post('/api/inbox/read', { ids })
+    .then(() => qc.invalidateQueries({ queryKey: ['inbox-addresses'] }))
+    .catch(() => qc.invalidateQueries({ queryKey: ['inbox-messages'] }));
+}
+
 /* ── conversation list ───────────────────────────────────────────── */
 
 type ListFilter = 'all' | 'unread';
@@ -148,6 +200,7 @@ function ConversationRow({
   search,
   via,
   onPick,
+  onPreload,
 }: {
   m: MessageRow;
   active: boolean;
@@ -155,6 +208,8 @@ function ConversationRow({
   /** The receiving address's local part, shown in the All mail view. */
   via?: string;
   onPick: () => void;
+  /** Starts loading the conversation before the click lands. */
+  onPreload: (id: string) => void;
 }): ReactElement {
   const sent = m.direction === 'outbound';
   const unread = isUnread(m);
@@ -165,6 +220,8 @@ function ConversationRow({
       to="/inbox"
       search={search}
       onClick={onPick}
+      onPointerEnter={() => onPreload(m.id)}
+      onFocus={() => onPreload(m.id)}
       className={`relative grid grid-cols-[30px_1fr] gap-2.5 border-b border-[#efe9df] py-[11px] pl-3 pr-3.5 transition ${
         active ? 'bg-paper-deep' : 'hover:bg-paper/80'
       }`}
@@ -277,18 +334,20 @@ function InboxPage(): ReactElement {
    * it stays unread until the reader picks it. */
   const [autoOpened, setAutoOpened] = useState<string | null>(null);
   const peek = Boolean(msg) && msg === autoOpened;
-  const detail = useQuery({
-    queryKey: ['inbox-conversation', msg, peek],
-    queryFn: () => api.get<Conversation>(`/api/inbox/conversations/${msg}${peek ? '?peek=1' : ''}`),
-    enabled: Boolean(msg),
-  });
-  // Opening a conversation marks its mail read server-side - refresh badges.
+  const detail = useQuery({ ...conversationQuery(msg ?? ''), enabled: Boolean(msg) });
+  // Opening a conversation (not the one shown by itself) marks it read.
   useEffect(() => {
-    if (detail.data?.had_unread) {
-      void qc.invalidateQueries({ queryKey: ['inbox-addresses'] });
-      void qc.invalidateQueries({ queryKey: ['inbox-messages'] });
-    }
-  }, [detail.data, qc]);
+    if (detail.data && !peek && detail.data.seed === msg) markConversationRead(qc, detail.data);
+  }, [detail.data, peek, msg, qc]);
+  /* Hovering a row loads its conversation, so the click shows it at once.
+   * A short delay skips rows the pointer only crosses. */
+  const preloadTimer = useRef<number | undefined>(undefined);
+  const preload = (id: string): void => {
+    window.clearTimeout(preloadTimer.current);
+    preloadTimer.current = window.setTimeout(() => {
+      void qc.prefetchQuery(conversationQuery(id));
+    }, 60);
+  };
 
   // Landing on a view with nothing open reads its newest message - no
   // empty right pane to click past. `replace` keeps Back on the previous view.
@@ -430,6 +489,7 @@ function InboxPage(): ReactElement {
                       search={{ ...(addr ? { addr } : {}), msg: m.id }}
                       via={addr ? undefined : addressLabel.get(m.address_id)}
                       onPick={() => setAutoOpened(null)}
+                      onPreload={preload}
                     />
                   </div>
                 );

@@ -482,12 +482,13 @@ app.get('/inbox/conversations/:id', async (c) => {
           from_email: string | null;
         }>();
   if (!seedRow) return c.json({ error: 'Not found' }, 404);
-  // The message asked for must itself be one this person may see.
+  // The message asked for must itself be one this person may see. The
+  // scope is loaded once per request, so the check costs no extra query.
+  const scope = await mailScope(c);
   const seedVisible = seed.startsWith('inb')
     ? await canOpenAddress(c, seedRow.address_id)
     : await canSeeFrom(c, seedRow.from_email);
   if (!seedVisible) return c.json({ error: 'Not found' }, 404);
-  const scope = await mailScope(c);
   const outScope = scopeSql('from_email', scope, 'email');
   const inScope = scopeSql('address_id', scope, 'id');
   const threadId = seedRow.thread_id ?? seed;
@@ -512,25 +513,22 @@ app.get('/inbox/conversations/:id', async (c) => {
   /* A thread can span mailboxes (someone answers alex@'s mail by writing
    * to support@). Only messages of mailboxes this person may open show:
    * inbound by address, outbound by the address it was sent from. */
-  const outbound = (
-    await c.env.DB.prepare(
+  // Both directions in one round trip.
+  const [outRes, inRes] = await c.env.DB.batch<Record<string, unknown>>([
+    c.env.DB.prepare(
       `SELECT id, from_email, to_json, subject, status, body_r2_key, created_at, sent_at, sent_by
        FROM messages WHERE thread_id = ? AND ${outScope.sql}
        ORDER BY created_at DESC LIMIT 50`
-    )
-      .bind(threadId, outScope.bind)
-      .all<Record<string, unknown>>()
-  ).results.reverse(); // the newest 50, oldest first
-  const inbound = (
-    await c.env.DB.prepare(
+    ).bind(threadId, outScope.bind),
+    c.env.DB.prepare(
       `SELECT id, address_id, from_email, from_name, reply_to_email, to_email, subject, body_r2_key,
               reply_to_message_id, read_at, created_at
        FROM inbox_messages WHERE thread_id = ? AND ${inScope.sql}
        ORDER BY created_at DESC LIMIT 50`
-    )
-      .bind(threadId, inScope.bind)
-      .all<Record<string, unknown>>()
-  ).results.reverse(); // the newest 50, oldest first
+    ).bind(threadId, inScope.bind),
+  ]);
+  const outbound = outRes.results.reverse(); // the newest 50, oldest first
+  const inbound = inRes.results.reverse(); // the newest 50, oldest first
 
   if (outbound.length + inbound.length === 0) return c.json({ error: 'Not found' }, 404);
 
@@ -543,6 +541,20 @@ app.get('/inbox/conversations/:id', async (c) => {
   ]
     .sort((x, y) => Number(y.r.created_at) - Number(x.r.created_at))
     .slice(0, 50);
+  /* Which inbox address is "our side", and who is the counterpart? Looked
+   * up while the bodies load from R2. */
+  const firstInbound = inbound[0];
+  const ourAddress = firstInbound
+    ? (firstInbound.to_email as string)
+    : ((outbound[0]?.from_email as string) ?? null);
+  const addressRowP = ourAddress
+    ? c.env.DB.prepare(
+        `SELECT a.id FROM inbox_addresses a JOIN domains d ON d.id = a.domain_id
+         WHERE lower(a.local_part || '@' || d.name) = lower(?)`
+      )
+        .bind(ourAddress)
+        .first<{ id: string }>()
+    : Promise.resolve(null);
   const entries = await Promise.all(
     newest.map(async ({ kind, r }) => {
       if (kind === 'outbound') {
@@ -588,19 +600,7 @@ app.get('/inbox/conversations/:id', async (c) => {
   );
   entries.sort((a, b) => Number(a.created_at) - Number(b.created_at));
 
-  /* Which inbox address is "our side", and who is the counterpart? */
-  const firstInbound = inbound[0];
-  const ourAddress = firstInbound
-    ? (firstInbound.to_email as string)
-    : ((outbound[0]?.from_email as string) ?? null);
-  const addressRow = ourAddress
-    ? await c.env.DB.prepare(
-        `SELECT a.id FROM inbox_addresses a JOIN domains d ON d.id = a.domain_id
-         WHERE lower(a.local_part || '@' || d.name) = lower(?)`
-      )
-        .bind(ourAddress)
-        .first<{ id: string }>()
-    : null;
+  const addressRow = await addressRowP;
   const counterpart = firstInbound
     ? (firstInbound.from_email as string)
     : ((JSON.parse((outbound[0]?.to_json as string) ?? '[]') as string[])[0] ?? null);
@@ -610,13 +610,18 @@ app.get('/inbox/conversations/:id', async (c) => {
   const unread = newest
     .filter(({ kind, r }) => kind === 'inbound' && !r.read_at)
     .map(({ r }) => r.id as string);
+  /* The dashboard reads with ?peek=1 and marks read through POST
+   * /inbox/read when the reader opens the thread; other callers still get
+   * read-on-open. The write doesn't hold up the response. */
   if (unread.length > 0 && c.req.query('peek') !== '1') {
-    await c.env.DB.prepare(
-      `UPDATE inbox_messages SET read_at = ? WHERE id IN (${unread.map(() => '?').join(', ')}) AND read_at IS NULL`
-    )
-      .bind(Date.now(), ...unread)
-      .run()
-      .catch(() => undefined);
+    c.executionCtx.waitUntil(
+      c.env.DB.prepare(
+        `UPDATE inbox_messages SET read_at = ? WHERE id IN (${unread.map(() => '?').join(', ')}) AND read_at IS NULL`
+      )
+        .bind(Date.now(), ...unread)
+        .run()
+        .catch(() => undefined)
+    );
   }
 
   return c.json({
@@ -631,6 +636,25 @@ app.get('/inbox/conversations/:id', async (c) => {
     },
   });
 });
+
+/* Marks received mail read: the dashboard calls this when the reader opens
+ * a conversation (it fetches threads with ?peek=1, so hovering to preload
+ * never marks anything). Only mail of mailboxes this person may open. */
+app.post(
+  '/inbox/read',
+  validate('json', z.object({ ids: z.array(z.string().max(64)).min(1).max(50) })),
+  async (c) => {
+    const { ids } = c.req.valid('json');
+    const scope = scopeSql('address_id', await mailScope(c), 'id');
+    const res = await c.env.DB.prepare(
+      `UPDATE inbox_messages SET read_at = ?
+       WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL AND ${scope.sql}`
+    )
+      .bind(Date.now(), JSON.stringify(ids), scope.bind)
+      .run();
+    return c.json({ data: { marked: res.meta.changes ?? 0 } });
+  }
+);
 
 app.get('/inbox/messages/:id', async (c) => {
   const row = await c.env.DB.prepare('SELECT * FROM inbox_messages WHERE id = ?')
