@@ -2,7 +2,7 @@
 
 # Postey
 
-**Self-hosted email for apps and agents, installed into your own Cloudflare account.**
+**Email for your team, your apps and your agents, installed into your own Cloudflare account.**
 
 A Resend-compatible sending API and a two-way inbox, built on Cloudflare Email Service,
 Workers, D1 and R2 — deployed in one click, running entirely under your account.
@@ -76,6 +76,18 @@ and it runs **in your Cloudflare account** rather than someone else's:
 - `email.reply.received` webhook with the parsed text and attachment manifest
 - Live updates across open tabs
 
+**Teams**
+
+- Members: invite people with a mailbox of their own (sam@yourdomain.com); they
+  sign in with it. Invites and password resets by email or a copyable link
+- Admins run everything; a member's own mailbox stays private, even from admins
+  and admin API keys
+- Shared inboxes: choose who can open an address like `support@`; every reply
+  shows who sent it
+- Inbox keys: members connect their own AI client to their mailboxes through the
+  Replies API and five MCP tools
+- Pause, resume or remove members; no seats or per-user pricing
+
 **Agents (MCP)**
 
 - 12 tools on the send Worker: `send_email`, `get_email`, `list_emails`,
@@ -147,7 +159,7 @@ flowchart LR
 | Worker | Name in your account | Serves | Auth | Bindings |
 | --- | --- | --- | --- | --- |
 | **send** | `<instance>-send` | Public send API, MCP server, delivery-event and webhook consumer | `Authorization: Bearer pk_…` | D1, R2, Email Sending, Queue (producer + consumer) |
-| **api** | `<instance>-api` | Dashboard SPA (static assets) and its `/api/*`, the `InboxHub` Durable Object, nightly cron | Session cookie (single operator) | D1, R2, Assets, Email Sending, Durable Object |
+| **api** | `<instance>-api` | Dashboard SPA (static assets) and its `/api/*`, the `InboxHub` Durable Object, nightly cron | Session cookie (admins and members) | D1, R2, Assets, Email Sending, Durable Object |
 | **inbound** | `<instance>-inbound` | `email()` handler for Email Routing | Mail is accepted only for registered addresses | D1, R2, Queue producer, `InboxHub` (cross-script) |
 
 Shared code lives in `packages/shared`: zod schemas for send payloads, webhook
@@ -324,7 +336,7 @@ couldn't remove instead of claiming success.
   instance after a run.
 - **Your instance holds no Cloudflare token.** Everything that would need one is a
   guided step you do in Cloudflare.
-- **Dashboard:** single operator, PBKDF2 password hashes, rate-limited sign-in,
+- **Dashboard:** admins and members, PBKDF2 password hashes, rate-limited sign-in,
   same-origin checks on writes and the live socket, HttpOnly `SameSite=Lax` session
   cookies, and "sign out everywhere".
 - **Received mail is treated as hostile input:** sanitized with DOMPurify,

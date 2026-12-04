@@ -1,4 +1,4 @@
-/** Marketing-site chrome (floating pill nav + footer) for content pages.
+/** Marketing-site chrome (sticky framed nav + dark footer) for content pages.
  *  Wizard routes render without this - they use WizardShell instead. */
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import { Link, useLocation } from '@tanstack/react-router';
@@ -15,13 +15,24 @@ export function usePageTitle(title: string): void {
   }, [title]);
 }
 
-const NAV_LINK = 'rounded-full px-3 py-1.5 transition hover:bg-paper hover:text-ink';
+export const GITHUB_URL = 'https://github.com/shivamanupadi/postey';
 
-function Wordmark(): ReactElement {
+const NAV: [string, string][] = [
+  ['/#inbox', 'Inbox'],
+  ['/#team', 'Teams'],
+  ['/#agents', 'Agents'],
+  ['/#send', 'Sending'],
+  ['/#pricing', 'Pricing'],
+  ['/docs', 'Docs'],
+  ['/changelog', 'Changelog'],
+];
+
+function Logo({ className = 'h-[26px] w-[26px]' }: { className?: string }): ReactElement {
   return (
-    <span className="font-display text-lg font-semibold tracking-tight text-ink">
-      postey<span className="text-accent">.</span>
-    </span>
+    <svg viewBox="0 0 26 26" className={className} aria-hidden="true">
+      <rect x="1.5" y="5" width="23" height="16" rx="4" fill="#ff4d6d" stroke="#111" strokeWidth="2" />
+      <path d="M3 7l10 7 10-7" fill="none" stroke="#111" strokeWidth="2" />
+    </svg>
   );
 }
 
@@ -32,66 +43,56 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
   useEffect(() => setMenuOpen(false), [pathname]);
   return (
     <>
-      {/* Floating pill nav */}
-      <header className="sticky top-4 z-50 px-4">
-        <div className="mx-auto flex h-14 max-w-4xl items-center gap-2 rounded-full border border-line bg-white/90 pl-5 pr-2.5 shadow-sm backdrop-blur">
-          <Link to="/" className="flex items-center gap-2">
-            <img src="/logo.svg" alt="Postey" className="h-6 w-6" />
-            <Wordmark />
+      <header className="sticky top-0 z-50 border-b border-line bg-paper/90 backdrop-blur-md">
+        <div className="mx-auto flex min-h-16 max-w-[1092px] items-center gap-7 px-5 sm:px-6 lg:border-x lg:border-line">
+          <Link to="/" className="flex items-center gap-2.5 text-lg font-bold text-ink">
+            <Logo />
+            Postey
           </Link>
-          <nav className="ml-5 hidden items-center gap-1 text-[15px] font-medium text-ink-soft md:flex">
-            <a href="/#send" className={NAV_LINK}>
-              Sending
-            </a>
-            <a href="/#inbox" className={NAV_LINK}>
-              Inbox
-            </a>
-            <a href="/#pricing" className={NAV_LINK}>
-              Pricing
-            </a>
-            <Link to="/docs" className={NAV_LINK}>
-              Docs
-            </Link>
-            <Link to="/changelog" className={NAV_LINK}>
-              Changelog
-            </Link>
+          <nav className="hidden items-center gap-5 text-sm text-ink-soft lg:flex">
+            {NAV.map(([href, label]) => (
+              <a key={href} href={href} className="transition hover:text-ink">
+                {label}
+              </a>
+            ))}
           </nav>
-          <div className="flex-1" />
-          <Link
-            to="/deploy"
-            className="whitespace-nowrap rounded-full bg-ink px-4.5 py-2 text-sm font-medium text-white transition hover:bg-black"
-          >
-            <span className="sm:hidden">Deploy</span>
-            <span className="hidden sm:inline">Deploy to Cloudflare</span>
-          </Link>
-          <button
-            type="button"
-            onClick={() => setMenuOpen((o) => !o)}
-            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
-            aria-expanded={menuOpen}
-            aria-controls="mobile-nav"
-            className="flex h-9 w-9 items-center justify-center rounded-full text-ink transition hover:bg-paper md:hidden"
-          >
-            {menuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
+          <div className="ml-auto flex items-center gap-2.5">
+            <a
+              href={GITHUB_URL}
+              className="hidden rounded-full border border-line bg-white px-3.5 py-2 text-sm text-ink transition hover:border-ink-soft sm:inline-block"
+            >
+              GitHub
+            </a>
+            <Link
+              to="/deploy"
+              className="whitespace-nowrap rounded-full bg-ink px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-black"
+            >
+              <span className="sm:hidden">Deploy</span>
+              <span className="hidden sm:inline">Deploy to Cloudflare</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((o) => !o)}
+              aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+              aria-expanded={menuOpen}
+              aria-controls="mobile-nav"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-ink transition hover:bg-paper-deep lg:hidden"
+            >
+              {menuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+          </div>
         </div>
         {menuOpen && (
           <nav
             id="mobile-nav"
-            className="mx-auto mt-2 grid max-w-4xl gap-0.5 rounded-3xl border border-line bg-white/95 p-2 text-[15px] font-medium text-ink shadow-sm backdrop-blur md:hidden"
+            className="grid gap-0.5 border-t border-line px-3 py-2 text-[15px] font-medium text-ink lg:hidden"
           >
-            {[
-              ['/#send', 'Sending'],
-              ['/#inbox', 'Inbox'],
-              ['/#pricing', 'Pricing'],
-              ['/docs', 'Docs'],
-              ['/changelog', 'Changelog'],
-            ].map(([href, label]) => (
+            {[...NAV, [GITHUB_URL, 'GitHub'] as [string, string]].map(([href, label]) => (
               <a
                 key={href}
                 href={href}
                 onClick={() => setMenuOpen(false)}
-                className="rounded-2xl px-4 py-2.5 hover:bg-paper"
+                className="rounded-xl px-4 py-2.5 hover:bg-paper-deep"
               >
                 {label}
               </a>
@@ -102,88 +103,45 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
 
       {children}
 
-      <footer className="border-t border-line-soft bg-paper-deep">
-        <div className="mx-auto flex max-w-6xl flex-col gap-8 px-5 py-14 md:flex-row md:items-start md:justify-between">
-          <div className="max-w-xs">
-            <div className="flex items-center gap-2.5">
-              <img src="/logo.svg" alt="Postey" className="h-7 w-7" />
-              <Wordmark />
-            </div>
-            <p className="mt-3 text-sm leading-relaxed text-ink-soft">
-              Self-hosted email for apps and agents - send and receive from your own Cloudflare
-              account.
-            </p>
+      <footer className="bg-[#16130f] text-cream">
+        <div className="mx-auto max-w-[1092px] px-5 pb-10 pt-20 sm:px-14">
+          <div className="flex flex-wrap items-end justify-between gap-8">
+            <h2 className="max-w-[600px] text-4xl font-bold leading-[1.05] tracking-[-0.03em] sm:text-5xl">
+              Set up Postey in five minutes.
+            </h2>
+            <Link
+              to="/deploy"
+              className="rounded-xl bg-accent px-6 py-4 text-base font-semibold text-ink transition hover:bg-accent-deep"
+            >
+              Deploy to Cloudflare
+            </Link>
           </div>
-          <div className="grid grid-cols-2 gap-10 text-sm sm:grid-cols-3">
-            <div>
-              <p className="font-semibold text-ink">Product</p>
-              <ul className="mt-3 space-y-2 text-ink-soft">
-                <li>
-                  <a href="/#layer" className="hover:text-ink">
-                    Features
-                  </a>
-                </li>
-                <li>
-                  <a href="/#pricing" className="hover:text-ink">
-                    Pricing
-                  </a>
-                </li>
-                <li>
-                  <Link to="/deploy" className="hover:text-ink">
-                    Deploy
-                  </Link>
-                </li>
-              </ul>
-            </div>
-            <div>
-              <p className="font-semibold text-ink">Resources</p>
-              <ul className="mt-3 space-y-2 text-ink-soft">
-                <li>
-                  <a href="/#faq" className="hover:text-ink">
-                    FAQ
-                  </a>
-                </li>
-                <li>
-                  <Link to="/docs" className="hover:text-ink">
-                    Docs
-                  </Link>
-                </li>
-                <li>
-                  <a href="/docs#api" className="hover:text-ink">
-                    API reference
-                  </a>
-                </li>
-                <li>
-                  <Link to="/changelog" className="hover:text-ink">
-                    Changelog
-                  </Link>
-                </li>
-                <li>
-                  <a href="/docs#security" className="hover:text-ink">
-                    Security
-                  </a>
-                </li>
-              </ul>
-            </div>
-            <div>
-              <p className="font-semibold text-ink">Family</p>
-              <ul className="mt-3 space-y-2 text-ink-soft">
-                <li>
-                  <a
-                    href="https://traks.dev"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-ink"
-                  >
-                    Traks - analytics
-                  </a>
-                </li>
-              </ul>
-            </div>
+          <div className="mt-16 flex flex-wrap justify-between gap-4 border-t border-cream/10 pt-6 text-[13px] text-cream/60">
+            <span className="flex items-center gap-2">
+              <Logo className="h-5 w-5" />
+              Postey · MIT licensed · built on Cloudflare Email Service
+            </span>
+            <span className="flex flex-wrap gap-5">
+              <Link to="/docs" className="hover:text-cream">
+                Docs
+              </Link>
+              <a href="/docs#api" className="hover:text-cream">
+                API
+              </a>
+              <Link to="/changelog" className="hover:text-cream">
+                Changelog
+              </Link>
+              <a href="/docs#security" className="hover:text-cream">
+                Security
+              </a>
+              <a href={GITHUB_URL} className="hover:text-cream">
+                GitHub
+              </a>
+              <a href="https://traks.dev" target="_blank" rel="noreferrer" className="hover:text-cream">
+                Traks
+              </a>
+            </span>
           </div>
-        </div>
-        <div className="border-t border-line py-5 text-center text-xs text-ink-soft">
-          © {new Date().getFullYear()} Postey. Your mail, your infrastructure.
         </div>
       </footer>
     </>
