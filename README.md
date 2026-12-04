@@ -486,10 +486,10 @@ postey.app's API before releasing.
 
 ## Contributing
 
-Issues and pull requests are welcome. Keep changes focused, run the checks above,
-and add a line under `Unreleased` in the changelog for anything users will notice.
-Proposals in the directions listed under [Design principles](#design-principles)
-will likely be declined — Postey's value is in staying small.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for
+setup and the checklist, and the [Code of Conduct](CODE_OF_CONDUCT.md). Proposals
+in the directions listed under [Design principles](#design-principles) will likely
+be declined — Postey's value is in staying small.
 
 ## License
 

@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest something Postey should do.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Postey stays small on purpose. Before suggesting a feature, please check the
+        [design principles](https://github.com/shivamanupadi/postey#design-principles):
+        no newsletters or campaigns, no scheduling, no webmail features, no settings for things with one sensible answer.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like
+      description: How you'd want it to work.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today instead

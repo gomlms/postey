@@ -1,0 +1,61 @@
+name: Bug report
+description: Something in Postey doesn't work as described.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For security issues, use **private vulnerability reporting** instead (Security tab).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Postey version
+      description: Shown in the dashboard's account menu, or the release tag you deployed.
+      placeholder: v0.0.67
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How it's installed
+      options:
+        - postey.app wizard
+        - Self-hosted with wrangler
+        - Local development
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Inbox
+        - Sending API
+        - MCP server
+        - Members
+        - Domain setup
+        - Webhooks
+        - Deploy / update wizard
+        - Other
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors or logs
+      description: API responses, request ids, or Worker logs. Remove API keys and email addresses first.
+      render: text
