@@ -459,11 +459,11 @@ function TeamChapter(): ReactElement {
         </div>
       </div>
       <div className="reveal order-1 md:order-2">
-        <Kicker>02 · TEAMS</Kicker>
-        <H2>Give your team their own mailboxes.</H2>
+        <Kicker>02 · SHARED INBOXES</Kicker>
+        <H2>Shared inboxes for your team.</H2>
         <Lead>
-          Invite people with their own address, like sam@acme.dev. They sign in with it. You choose who can
-          open shared addresses like support@, and every reply shows who sent it.
+          Share addresses like support@ with the people who should answer them, and every reply shows who
+          sent it. Each person can also get a mailbox of their own, like sam@acme.dev, and sign in with it.
         </Lead>
         <ul className="mt-6 flex flex-col gap-2.5 text-[15px]">
           <li>✓ A member's own mailbox stays private, even from admins</li>

@@ -19,7 +19,7 @@ export const GITHUB_URL = 'https://github.com/shivamanupadi/postey';
 
 const NAV: [string, string][] = [
   ['/#inbox', 'Inbox'],
-  ['/#team', 'Teams'],
+  ['/#team', 'Shared inboxes'],
   ['/#agents', 'Agents'],
   ['/#send', 'Sending'],
   ['/#pricing', 'Pricing'],
@@ -136,6 +136,9 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
               </a>
               <a href={GITHUB_URL} className="hover:text-cream">
                 GitHub
+              </a>
+              <a href="mailto:hello@postey.app" className="hover:text-cream">
+                hello@postey.app
               </a>
               <a href="https://traks.dev" target="_blank" rel="noreferrer" className="hover:text-cream">
                 Traks
