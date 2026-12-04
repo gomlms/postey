@@ -27,12 +27,11 @@ const NAV: [string, string][] = [
   ['/changelog', 'Changelog'],
 ];
 
-function Logo({ className = 'h-[26px] w-[26px]' }: { className?: string }): ReactElement {
+function Wordmark({ light = false }: { light?: boolean }): ReactElement {
   return (
-    <svg viewBox="0 0 26 26" className={className} aria-hidden="true">
-      <rect x="1.5" y="5" width="23" height="16" rx="4" fill="#ff4d6d" stroke="#111" strokeWidth="2" />
-      <path d="M3 7l10 7 10-7" fill="none" stroke="#111" strokeWidth="2" />
-    </svg>
+    <span className={`font-display text-lg font-semibold tracking-tight ${light ? 'text-cream' : 'text-ink'}`}>
+      postey<span className="text-accent">.</span>
+    </span>
   );
 }
 
@@ -45,9 +44,9 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
     <>
       <header className="sticky top-0 z-50 border-b border-line bg-paper/90 backdrop-blur-md">
         <div className="mx-auto flex min-h-16 max-w-[1092px] items-center gap-7 px-5 sm:px-6 lg:border-x lg:border-line">
-          <Link to="/" className="flex items-center gap-2.5 text-lg font-bold text-ink">
-            <Logo />
-            Postey
+          <Link to="/" className="flex items-center gap-2">
+            <img src="/logo.svg" alt="Postey" className="h-6 w-6" />
+            <Wordmark />
           </Link>
           <nav className="hidden items-center gap-5 text-sm text-ink-soft lg:flex">
             {NAV.map(([href, label]) => (
@@ -117,9 +116,10 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
             </Link>
           </div>
           <div className="mt-16 flex flex-wrap justify-between gap-4 border-t border-cream/10 pt-6 text-[13px] text-cream/60">
-            <span className="flex items-center gap-2">
-              <Logo className="h-5 w-5" />
-              Postey · MIT licensed · built on Cloudflare Email Service
+            <span className="flex items-center gap-2.5">
+              <img src="/logo-dark.svg" alt="" className="h-6 w-6" />
+              <Wordmark light />
+              <span>· MIT licensed · built on Cloudflare Email Service</span>
             </span>
             <span className="flex flex-wrap gap-5">
               <Link to="/docs" className="hover:text-cream">
