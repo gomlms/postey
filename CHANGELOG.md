@@ -6,6 +6,8 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+## 0.0.67 - 2026-12-04
+
 ### Fixed
 
 - Switching between conversations in the inbox is much faster. A conversation starts loading as soon as you point at it, so it usually opens instantly, and opening the one already on screen no longer reloads it.
