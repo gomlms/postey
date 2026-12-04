@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { Play, X } from 'lucide-react';
 import { GITHUB_URL, SiteChrome } from '../site/chrome';
+import { track } from '../site/track';
 
 export const Route = createFileRoute('/')({
   component: Landing,
@@ -177,7 +178,11 @@ const FAQ: { q: string; a: ReactNode }[] = [
     a: (
       <>
         Yes. The{' '}
-        <a href={SELF_HOST_URL} className="text-ink underline underline-offset-2">
+        <a
+          href={SELF_HOST_URL}
+          onClick={() => track('self_host_click', { where: 'faq' })}
+          className="text-ink underline underline-offset-2"
+        >
           self-hosting guide
         </a>{' '}
         deploys the same Workers with wrangler.
@@ -302,12 +307,14 @@ function Hero({ onFilm }: { onFilm: () => void }): ReactElement {
         <div className="mt-8.5 flex flex-wrap items-center justify-center gap-3.5">
           <Link
             to="/deploy"
+            onClick={() => track('cta_deploy_click', { where: 'hero' })}
             className="rounded-xl bg-ink px-6.5 py-4 text-[17px] font-semibold text-white transition hover:bg-black"
           >
             Deploy in 5 minutes →
           </Link>
           <a
             href="#journey"
+            onClick={() => track('how_it_works_click')}
             className="rounded-xl border border-line bg-white px-6 py-4 text-[17px] transition hover:border-ink-soft"
           >
             How it works
@@ -620,7 +627,11 @@ function OwnItChapter(): ReactElement {
         <Lead>
           Postey is MIT licensed. Everything runs in your own Cloudflare account, and your mail never passes
           through us. Install it with our wizard in about five minutes, or{' '}
-          <a href={SELF_HOST_URL} className="text-ink underline underline-offset-2">
+          <a
+            href={SELF_HOST_URL}
+            onClick={() => track('self_host_click', { where: 'own_it' })}
+            className="text-ink underline underline-offset-2"
+          >
             by hand with wrangler
           </a>
           .
@@ -628,12 +639,14 @@ function OwnItChapter(): ReactElement {
         <div className="mt-6.5 flex flex-wrap gap-3">
           <Link
             to="/deploy"
+            onClick={() => track('cta_deploy_click', { where: 'own_it' })}
             className="rounded-xl bg-ink px-5 py-3.5 text-[15px] font-semibold text-white transition hover:bg-black"
           >
             Deploy to Cloudflare
           </Link>
           <a
             href={GITHUB_URL}
+            onClick={() => track('github_click', { where: 'own_it' })}
             className="rounded-xl border border-line bg-white px-5 py-3.5 text-[15px] transition hover:border-ink-soft"
           >
             Read the code
@@ -725,6 +738,7 @@ function FilmModal({ onClose }: { onClose: () => void }): ReactElement {
           controls
           autoPlay
           playsInline
+          onEnded={() => track('film_completed')}
           className="aspect-video w-full"
         />
       </div>
@@ -738,7 +752,7 @@ function Landing(): ReactElement {
   const [filmOpen, setFilmOpen] = useState(false);
   const openFilm = (): void => {
     setFilmOpen(true);
-    (window as unknown as { traks?: (...a: unknown[]) => void }).traks?.('film_play');
+    track('film_play', { where: 'hero' });
   };
   return (
     <SiteChrome>

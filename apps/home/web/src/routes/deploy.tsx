@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { usePageTitle } from '../site/chrome';
+import { usePhaseEvents } from '../site/track';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { ArrowRight, Check, KeyRound, Loader2, MailCheck, Server, ShieldCheck } from 'lucide-react';
 import {
@@ -57,6 +58,13 @@ function DeployWizard(): ReactElement {
   const connect = useConnect('deploy', sessionId);
 
   const [phase, setPhase] = useState<Phase>('intro');
+  usePhaseEvents(phase, {
+    connect: 'deploy_started',
+    setup: 'deploy_connected',
+    deploying: 'deploy_launched',
+    done: 'deploy_succeeded',
+    failed: 'deploy_failed',
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [latest, setLatest] = useState<string | null>(null);

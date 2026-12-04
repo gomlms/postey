@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { usePageTitle } from '../site/chrome';
+import { usePhaseEvents } from '../site/track';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { ArrowRight, Check, Loader2 } from 'lucide-react';
 import {
@@ -103,6 +104,7 @@ function UpdateWizard(): ReactElement {
   const connect = useConnect('update', sessionId);
 
   const [phase, setPhase] = useState<Phase>('loading');
+  usePhaseEvents(phase, { review: 'update_started', updating: 'update_launched', done: 'update_succeeded' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [state, setState] = useState<ResumeState | null>(null);

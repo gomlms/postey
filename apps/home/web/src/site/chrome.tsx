@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import { Link, useLocation } from '@tanstack/react-router';
 import { Menu, X } from 'lucide-react';
+import { track } from './track';
 
 /** Sets the tab title for a page and puts the site's back when it leaves. */
 export function usePageTitle(title: string): void {
@@ -58,12 +59,14 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
           <div className="ml-auto flex items-center gap-2.5">
             <a
               href={GITHUB_URL}
+              onClick={() => track('github_click', { where: 'header' })}
               className="hidden rounded-full border border-line bg-white px-3.5 py-2 text-sm text-ink transition hover:border-ink-soft sm:inline-block"
             >
               GitHub
             </a>
             <Link
               to="/deploy"
+              onClick={() => track('cta_deploy_click', { where: 'header' })}
               className="whitespace-nowrap rounded-full bg-ink px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-black"
             >
               <span className="sm:hidden">Deploy</span>
@@ -110,6 +113,7 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
             </h2>
             <Link
               to="/deploy"
+              onClick={() => track('cta_deploy_click', { where: 'footer' })}
               className="rounded-xl bg-accent px-6 py-4 text-base font-semibold text-ink transition hover:bg-accent-deep"
             >
               Deploy to Cloudflare
@@ -134,10 +138,18 @@ export function SiteChrome({ children }: { children: ReactNode }): ReactElement 
               <a href="/docs#security" className="hover:text-cream">
                 Security
               </a>
-              <a href={GITHUB_URL} className="hover:text-cream">
+              <a
+                href={GITHUB_URL}
+                onClick={() => track('github_click', { where: 'footer' })}
+                className="hover:text-cream"
+              >
                 GitHub
               </a>
-              <a href="mailto:hello@postey.app" className="hover:text-cream">
+              <a
+                href="mailto:hello@postey.app"
+                onClick={() => track('contact_click', { where: 'footer' })}
+                className="hover:text-cream"
+              >
                 hello@postey.app
               </a>
               <a href="https://traks.dev" target="_blank" rel="noreferrer" className="hover:text-cream">

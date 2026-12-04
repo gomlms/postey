@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { usePageTitle } from '../site/chrome';
+import { usePhaseEvents } from '../site/track';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { Check, Loader2 } from 'lucide-react';
 import {
@@ -49,6 +50,7 @@ function DestroyWizard(): ReactElement {
   const connect = useConnect('destroy', sessionId);
 
   const [phase, setPhase] = useState<Phase>('loading');
+  usePhaseEvents(phase, { confirm: 'destroy_started', destroying: 'destroy_launched', done: 'destroy_succeeded' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [state, setState] = useState<ResumeState | null>(null);
