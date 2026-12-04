@@ -313,13 +313,19 @@ function Hero({ onFilm }: { onFilm: () => void }): ReactElement {
             How it works
           </a>
         </div>
-        <button
-          type="button"
-          onClick={onFilm}
-          className="mt-5 inline-flex items-center gap-2 text-sm text-ink-soft transition hover:text-ink"
-        >
-          <Play className="h-3.5 w-3.5 fill-current" /> Watch the 90-second film
-        </button>
+        <div className="mt-6">
+          <button
+            type="button"
+            onClick={onFilm}
+            className="group inline-flex items-center gap-3 rounded-full border border-line bg-white py-2 pl-2 pr-5 text-[15px] font-semibold text-ink shadow-[0_10px_30px_-18px_rgba(30,25,18,0.45)] transition hover:-translate-y-0.5 hover:border-accent"
+          >
+            <span className="anim-pulse flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white transition group-hover:scale-110">
+              <Play className="ml-0.5 h-4 w-4 fill-current" />
+            </span>
+            Watch the film
+            <span className="font-mono text-xs font-normal text-ink-soft">1:11</span>
+          </button>
+        </div>
       </div>
       <div className="mx-auto max-w-[1092px] px-5 pb-18 sm:px-10 lg:border-x lg:border-line lg:px-14">
         <HeroInbox />
