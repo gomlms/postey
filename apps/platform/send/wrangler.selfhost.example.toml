@@ -1,0 +1,40 @@
+# Self-hosting without postey.app: copy to wrangler.selfhost.toml (git-ignored),
+# replace every "postey-" name if you chose a different instance name, and put in
+# your D1 database id. See docs/self-hosting.md.
+name = "postey-send"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "postey-db"
+database_id = "<your D1 database id>"
+migrations_dir = "../api/src/db/migrations"
+
+[[r2_buckets]]
+binding = "BODIES"
+bucket_name = "postey-bodies"
+
+[[send_email]]
+name = "EMAIL"
+
+# Delivery events (from the Email Sending event subscription) and webhook jobs
+# both ride this queue; this worker consumes it.
+[[queues.consumers]]
+queue = "postey-events-queue"
+max_batch_size = 10
+max_retries = 5
+max_batch_timeout = 2
+dead_letter_queue = "postey-events-dlq"
+
+[[queues.producers]]
+binding = "WEBHOOKS"
+queue = "postey-events-queue"
+
+[vars]
+ENVIRONMENT = "production"

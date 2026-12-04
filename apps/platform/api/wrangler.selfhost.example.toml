@@ -1,0 +1,53 @@
+# Self-hosting without postey.app: copy to wrangler.selfhost.toml (git-ignored),
+# replace every "postey-" name if you chose a different instance name, and fill
+# in the values marked <...>. See docs/self-hosting.md.
+name = "postey-api"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "postey-db"
+database_id = "<your D1 database id>"
+migrations_dir = "src/db/migrations"
+
+[[r2_buckets]]
+binding = "BODIES"
+bucket_name = "postey-bodies"
+
+[[send_email]]
+name = "EMAIL"
+
+# The dashboard SPA (build it first: bun run --cwd apps/platform/web build).
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[durable_objects.bindings]]
+name = "INBOX_HUB"
+class_name = "InboxHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["InboxHub"]
+
+# Nightly backup of the database into the bodies bucket.
+[triggers]
+crons = ["0 2 * * *"]
+
+[limits]
+cpu_ms = 300000
+
+[vars]
+ENVIRONMENT = "production"
+SEND_URL = "https://postey-send.<your-subdomain>.workers.dev"
+SENDING_DOMAIN = "<mail.example.com>"
+CF_ACCOUNT_ID = "<your Cloudflare account id>"
+POSTEY_INSTANCE = "postey"

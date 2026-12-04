@@ -1,0 +1,37 @@
+# Self-hosting without postey.app: copy to wrangler.selfhost.toml (git-ignored),
+# replace every "postey-" name if you chose a different instance name, and put in
+# your D1 database id. Deploy it AFTER the api worker (it binds that worker's
+# Durable Object). See docs/self-hosting.md.
+name = "postey-inbound"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+workers_dev = true
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "postey-db"
+database_id = "<your D1 database id>"
+migrations_dir = "../api/src/db/migrations"
+
+[[r2_buckets]]
+binding = "BODIES"
+bucket_name = "postey-bodies"
+
+[[durable_objects.bindings]]
+name = "INBOX_HUB"
+class_name = "InboxHub"
+script_name = "postey-api"
+
+[[queues.producers]]
+binding = "WEBHOOKS"
+queue = "postey-events-queue"
+
+# Parsing hostile mail is bounded work.
+[limits]
+cpu_ms = 60000
+
+[vars]
+ENVIRONMENT = "production"

@@ -9,3 +9,5 @@ dist
 .dev.vars
 .dev.vars.doppler
 .tanstack
+wrangler.selfhost.toml
+launch-film

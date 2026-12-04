@@ -75,7 +75,7 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
 });
 
-function sanitize(
+export function sanitize(
   html: string,
   opts: { allowRemote: boolean; local: Set<string> }
 ): { html: string; blocked: number } {

@@ -7,6 +7,7 @@
 A Resend-compatible sending API and a two-way inbox, built on Cloudflare Email Service,
 Workers, D1 and R2 — deployed in one click, running entirely under your account.
 
+[![CI](https://github.com/shivamanupadi/postey/actions/workflows/ci.yml/badge.svg)](https://github.com/shivamanupadi/postey/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
 ![Built on Cloudflare](https://img.shields.io/badge/built%20on-Cloudflare-orange)
@@ -286,6 +287,11 @@ Workers, secrets and the nightly cron, a health check, and a one-time claim link
 the operator account. Every step checks for existing resources first, so a failed
 run can simply be run again. Requires the **Workers Paid** plan.
 
+**Installing without postey.app.** If you'd rather not give a website a Cloudflare
+token, install the same Workers yourself with `wrangler`:
+[docs/self-hosting.md](docs/self-hosting.md) covers the resources, configs, the
+first-sign-up lock, updates and removal.
+
 **Releases.** Prebuilt Worker bundles, dashboard assets and migrations are published
 to a release bucket by `installer/`:
 
@@ -408,6 +414,8 @@ apps/
 packages/
   shared/            types, zod schemas, webhook signing and fan-out
 installer/           build-release, upload-release, release and changelog tooling
+tests/               bun test suites (shared schemas and signing, auth, mail sanitizer)
+docs/                self-hosting without postey.app
 ```
 
 Bun workspaces and Turborepo, TypeScript throughout. Requires Node ≥ 20 and Bun.
@@ -441,12 +449,17 @@ Before opening a pull request:
 
 ```sh
 bun run type-check
+bun run test
 bun run build
 ```
 
+CI runs the same checks, plus `bun audit`, on every pull request.
+
 ## Releasing
 
-Maintainers publish with one command from a clean working tree:
+Releases are published by the maintainer: they upload to postey.app's release
+bucket, so contributors don't need (and can't run) this step. From a clean working
+tree:
 
 ```sh
 bun run postey:release patch   # or minor / major

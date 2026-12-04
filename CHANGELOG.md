@@ -6,6 +6,16 @@ ships separately and is not listed here.
 
 ## Unreleased
 
+### Fixed
+
+- Received mail with a header built to be slow to decode can no longer tie up the inbound worker: the mail parser is updated to a version that reads such headers in linear time.
+- Oversized or deeply nested request bodies can no longer exhaust a worker's memory during validation (zod and Hono security updates).
+- The dashboard's mail sanitizer is updated to DOMPurify 3.5.1, which closes several bypasses reported upstream.
+
+### Changed
+
+- API validation errors are worded slightly differently (for example "Invalid email address" instead of "Invalid email"). The response shape, `{ "error": "field: message" }`, is unchanged.
+
 ## 0.0.65 - 2026-11-18
 
 ### Changed

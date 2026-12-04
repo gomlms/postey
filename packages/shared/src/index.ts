@@ -56,7 +56,7 @@ export const sendEmailSchema = z.object({
   text: z.string().max(2_000_000).optional(),
   headers: z.record(headerName, singleLine(2048)).optional(),
   template_id: z.string().max(64).optional(),
-  variables: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
+  variables: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   scheduled_at: z.string().datetime({ offset: true }).optional(),
   tags: z
     .array(z.object({ name: singleLine(64), value: singleLine(256) }))

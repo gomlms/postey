@@ -12,11 +12,11 @@
   },
   "dependencies": {
     "@postey/shared": "*",
-    "postal-mime": "^3.0.0"
+    "postal-mime": "^4.2.1"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.0.0",
     "typescript": "~5.9.3",
-    "wrangler": "^4.107.1"
+    "wrangler": "^4.171.0"
   }
 }

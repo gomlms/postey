@@ -168,7 +168,7 @@ function Terminal({
 
 /* --------------------------------- page ---------------------------------- */
 
-/** The 90-second launch film (launch-film/ in the repo), played in a modal. */
+/** The 90-second launch film, played in a modal. */
 function FilmModal({ onClose }: { onClose: () => void }): ReactElement {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
