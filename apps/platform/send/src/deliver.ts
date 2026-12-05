@@ -111,7 +111,8 @@ export async function deliverNow(
         to: envelope.to,
         ...(envelope.cc.length ? { cc: envelope.cc } : {}),
         ...(envelope.bcc.length ? { bcc: envelope.bcc } : {}),
-        from: { email: args.fromEmail, ...(args.fromName ? { name: args.fromName } : {}) },
+        // The binding refuses an address object without a name (replies have none): send the bare string.
+        from: args.fromName ? { email: args.fromEmail, name: args.fromName } : args.fromEmail,
         ...(args.replyTo ? { replyTo: args.replyTo } : {}),
         subject: args.subject,
         ...(args.html ? { html: args.html } : {}),
