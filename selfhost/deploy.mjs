@@ -78,7 +78,8 @@ const wrangler = (w, args, input) =>
 // 1. Resources (each one only when missing).
 const list = await cf('GET', `/accounts/${accountId}/d1/database?name=${INSTANCE}-db`);
 const db = list.find((d) => d.name === `${INSTANCE}-db`) ?? (await cf('POST', `/accounts/${accountId}/d1/database`, { name: `${INSTANCE}-db` }));
-const buckets = (await cf('GET', `/accounts/${accountId}/r2/buckets`)).buckets;
+// The list is paged (20 by default): filter by name or an existing bucket looks missing.
+const buckets = (await cf('GET', `/accounts/${accountId}/r2/buckets?name_contains=${INSTANCE}-bodies`)).buckets;
 if (!buckets.some((b) => b.name === `${INSTANCE}-bodies`)) await cf('POST', `/accounts/${accountId}/r2/buckets`, { name: `${INSTANCE}-bodies` });
 const queues = await cf('GET', `/accounts/${accountId}/queues?per_page=100`);
 for (const name of [`${INSTANCE}-events-queue`, `${INSTANCE}-events-dlq`]) {
