@@ -145,7 +145,9 @@ async function api(path, body, cookie) {
   if (!res.ok) throw new Error(`POST /api${path}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
   return res;
 }
-if (!claimed) await api('/auth/claim', { code: claimToken, email, password });
+// Ask again now the Worker is up: a failed pre-deploy check must not turn into a second claim.
+const { claimed: nowClaimed } = await (await fetch(`${dashboardUrl}/api/claim-status`)).json();
+if (!nowClaimed) await api('/auth/claim', { code: claimToken, email, password });
 const login = await api('/auth/login', { email, password });
 const cookie = login.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
 if (!stored('POSTEY_API_KEY')) {
